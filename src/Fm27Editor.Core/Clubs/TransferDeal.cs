@@ -122,6 +122,10 @@ public sealed class TransferDealReader(IProcessMemory memory, OffsetProfile prof
     public IReadOnlyList<ulong>? TryReadOwnedCandidates() => OwnedTransferDeals.Read(memory, profile, moduleBase, vtables);
 
     public IReadOnlyList<ulong> Scan() => HeapVtableScanner.Scan(memory, vtables).Select(m => m.Address).ToArray();
+
+    /// <summary>Tolerates transiently unreadable heap pages when scanning live transfer deal objects.</summary>
+    public IReadOnlyList<ulong> ScanReadable(CancellationToken ct = default) =>
+        HeapVtableScanner.ScanReadable(memory, vtables, ct).Select(m => m.Address).ToArray();
     /// <summary>Club a team pointer belongs to, or null when the pointer is not a team of this build.</summary>
     public ulong ClubOf(ulong team)
     {

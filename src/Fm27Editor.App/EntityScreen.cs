@@ -34,6 +34,7 @@ internal interface IScreenHost
     void OpenCity(ulong address);
     void OpenStadium(ulong address);
     void OpenStaff(Fm27Editor.Core.Staff.StaffRecord staff);
+    void OpenAgent(ulong address);
     /// <summary>The window, for dialogs.</summary>
     Avalonia.Controls.Window Window { get; }
     /// <summary>The Staff table of a club or nation, with its scoped contract tools.</summary>
@@ -197,7 +198,7 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
         Host.AddModule(nav.Title, viewRoot, nav);
         ConfigureColumns(ListGrid);
 
-        search.TextChanged += (_, _) => Filter();
+        search.TextChanged += (_, _) => Filter(reportStatus: true, debounce: true);
         ListGrid.SelectionChanged += (_, _) => Selected = ListGrid.SelectedItem is TRow row ? RecordOf(row) : null;
         ListGrid.DoubleTapped += (_, e) => { if (UiKit.OnRow(e)) OpenSelected(); };
         ListGrid.KeyDown += (_, e) => { if (e.Key == Key.Enter) { OpenSelected(); e.Handled = true; } };
@@ -234,20 +235,36 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
 
         Host.NavChanged += async (_, _) =>
         {
-            bool now = ReferenceEquals(Host.SelectedNav, nav);
-            if (now == active) return;
-            active = now;
-            if (now && !loadAttempted && !Host.IsLoading && Host.Backend.State.Status == ConnectionStatus.Connected) await LoadAsync();
-            else if (now && loadError is { } error) Host.SetStatus(UserMessage.For(error));
+            try
+            {
+                bool now = ReferenceEquals(Host.SelectedNav, nav);
+                if (now == active) return;
+                active = now;
+                if (now && !loadAttempted && !Host.IsLoading && Host.Backend.State.Status == ConnectionStatus.Connected) await LoadAsync();
+                else if (now && loadError is { } error) Host.SetStatus(UserMessage.For(error));
+            }
+            catch (Exception ex)
+            {
+                Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", $"{Kind} nav load: {ex}");
+                Host.SetStatus(UserMessage.For(ex));
+            }
         };
         Host.Backend.StateChanged += (_, _) =>
         {
             if (Host.IsLoading) return;
             Dispatcher.UIThread.Post(async () =>
             {
-                if (Host.IsLoading) return;
-                ResetForConnection();
-                if (active && Host.Backend.State.Status == ConnectionStatus.Connected) await LoadAsync();
+                try
+                {
+                    if (Host.IsLoading) return;
+                    ResetForConnection();
+                    if (active && Host.Backend.State.Status == ConnectionStatus.Connected) await LoadAsync();
+                }
+                catch (Exception ex)
+                {
+                    Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", $"{Kind} state reload: {ex}");
+                    Host.SetStatus(UserMessage.For(ex));
+                }
             });
         };
     }
@@ -256,6 +273,7 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
     {
         loadGeneration++;
         filterVersion++;
+        latestFilter.Cancel();
         hasLoaded = loadAttempted = false;
         loadError = null;
         Rows = [];
@@ -272,9 +290,15 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
     /// <summary>What sits above the list: the search box alone, or the box with extra filters and buttons.</summary>
     protected virtual Control BuildSearchHeader(TextBox searchBox) => searchBox;
 
+    /// <summary>Captures UI filter selections before background filtering begins.</summary>
+    protected virtual object? CaptureFilterState() => null;
+
     /// <summary>The rows the search text and the screen's own filters let through.</summary>
     protected virtual IReadOnlyList<TRow> Apply(IReadOnlyList<TRow> rows, string foldedQuery) =>
         foldedQuery.Length == 0 ? rows : rows.Where(r => Matches(r, foldedQuery)).ToList();
+
+    protected virtual IReadOnlyList<TRow> Apply(IReadOnlyList<TRow> rows, string foldedQuery, object? filterState) =>
+        Apply(rows, foldedQuery);
 
     /// <summary>Runs after rows were loaded, before they are shown.</summary>
     protected virtual void RowsLoaded() { }
@@ -321,18 +345,32 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
     protected void Filter() => Filter(reportStatus: true);
 
     int filterVersion;
+    readonly LatestSearch latestFilter = new();
 
-    protected void Filter(bool reportStatus) => _ = FilterAsync(reportStatus);
+    protected void Filter(bool reportStatus, bool debounce = false) => _ = FilterAsync(reportStatus, debounce);
 
-    async Task FilterAsync(bool reportStatus)
+    async Task FilterAsync(bool reportStatus, bool debounce = false)
     {
         int version = ++filterVersion;
         string q = Fold(SearchText);
         var keep = Selected;
         var snapshot = Rows;
-        var filtered = q.Length > 0 && snapshot.Count > 2000
-            ? await Task.Run(() => Apply(snapshot, q))
-            : Apply(snapshot, q);
+        var state = CaptureFilterState();
+        IReadOnlyList<TRow>? filtered;
+        if (snapshot.Count > 2000)
+        {
+            filtered = await latestFilter.RunAsync(ct =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return Apply(snapshot, q, state);
+            }, debounce ? TimeSpan.FromMilliseconds(100) : TimeSpan.Zero);
+            if (filtered is null) return;
+        }
+        else
+        {
+            latestFilter.Cancel();
+            filtered = Apply(snapshot, q, state);
+        }
         if (version != filterVersion || !ReferenceEquals(Rows, snapshot)) return;
         ShowFiltered(filtered, keep, reportStatus);
     }
@@ -378,8 +416,12 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
             var copy = new MenuItem { Header = Loc.S("Copy Name to Clipboard") };
             copy.Click += async (_, _) =>
             {
-                if (TopLevel.GetTopLevel(ListGrid)?.Clipboard is { } clipboard)
-                    await clipboard.SetTextAsync(string.Join(Environment.NewLine, targets.Select(NameOf)));
+                try
+                {
+                    if (TopLevel.GetTopLevel(ListGrid)?.Clipboard is { } clipboard)
+                        await clipboard.SetTextAsync(string.Join(Environment.NewLine, targets.Select(NameOf)));
+                }
+                catch (Exception ex) { Host.SetStatus(UserMessage.For(ex)); }
             };
             menu.Items.Add(copy);
             var actions = Host.Backend.State.Status == ConnectionStatus.Connected ? ContextActions().ToList() : [];
@@ -418,8 +460,16 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
             // empty, so load the list and draw the item again.
             Dispatcher.UIThread.Post(async () =>
             {
-                if (!loadAttempted && !Host.IsLoading) await LoadAsync();
-                if (!Host.IsLoading && !Host.Backend.SaveChanged && Selected is { } open && AddressOf(open) == address) Render();
+                try
+                {
+                    if (!loadAttempted && !Host.IsLoading) await LoadAsync();
+                    if (!Host.IsLoading && !Host.Backend.SaveChanged && Selected is { } open && AddressOf(open) == address) Render();
+                }
+                catch (Exception ex)
+                {
+                    Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", $"{Kind} pick load: {ex}");
+                    Host.SetStatus(UserMessage.For(ex));
+                }
             });
         }
     }
@@ -512,14 +562,22 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
     protected void ReloadAndRender(TRecord record)
     {
         ulong address = AddressOf(record);
-        if (Reload(record) is { } fresh)
+        try
         {
-            Selected = fresh;
-            Rows = Rows.Select(r => AddressOf(RecordOf(r)) == address ? Refresh(r, fresh) : r).ToList();
-            Filter(reportStatus: false);
-            ListGrid.SelectedItem = (ListGrid.ItemsSource as IEnumerable<TRow>)?.FirstOrDefault(r => AddressOf(RecordOf(r)) == address);
+            if (Reload(record) is { } fresh)
+            {
+                Selected = fresh;
+                Rows = Rows.Select(r => AddressOf(RecordOf(r)) == address ? Refresh(r, fresh) : r).ToList();
+                Filter(reportStatus: false);
+                ListGrid.SelectedItem = (ListGrid.ItemsSource as IEnumerable<TRow>)?.FirstOrDefault(r => AddressOf(RecordOf(r)) == address);
+            }
+            Render();
         }
-        Render();
+        catch (Exception ex)
+        {
+            Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", $"{Kind} reload: {ex}");
+            Host.SetStatus(UserMessage.For(ex));
+        }
     }
 
     // Pieces every editor is made of.

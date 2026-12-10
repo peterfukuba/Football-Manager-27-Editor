@@ -326,7 +326,10 @@ public sealed partial class RelationshipWriter(IProcessMemory memory, OffsetProf
         var (o, records) = RequireVector(player, current);
         ulong targetVt = memory.ReadUInt64(target);
         bool person = kind != RelationshipKind.LikesTeam;
-        if (person ? targetVt != moduleBase + o.PersonVtable && targetVt != moduleBase + o.StaffPersonVtable
+        bool validPerson = targetVt == moduleBase + o.PersonVtable
+            || targetVt == moduleBase + o.StaffPersonVtable
+            || (profile.Staff?.Kinds.Any(k => targetVt == moduleBase + k.PersonVtableRva || targetVt == moduleBase + k.StaffVtableRva) ?? false);
+        if (person ? !validPerson
                    : profile.Club is not { } club || targetVt != moduleBase + club.ClubVtableRva)
             throw new ArgumentException("The target is not a person / club", nameof(target));
         byte type = (byte)(kind switch { RelationshipKind.LikesPerson => o.LikesPersonType, RelationshipKind.DislikesPerson => o.DislikesPersonType, _ => o.LikesTeamType });

@@ -152,7 +152,7 @@ sealed class GraphicsCatalog
                     using var stream = File.OpenRead(path);
                     return flags[id] = new Bitmap(stream);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { }
             }
         }
 
@@ -248,6 +248,7 @@ sealed class GraphicsCatalog
 
     internal static unsafe Bitmap AutoCrop(WriteableBitmap wb)
     {
+        if (wb.Format != PixelFormat.Bgra8888 && wb.Format != PixelFormat.Rgba8888) return wb;
         int width = wb.PixelSize.Width;
         int height = wb.PixelSize.Height;
         if (width <= 2 || height <= 2) return wb;
@@ -255,6 +256,7 @@ sealed class GraphicsCatalog
         int minX = width, maxX = -1, minY = height, maxY = -1;
         using (var fb = wb.Lock())
         {
+            if (fb.Address == IntPtr.Zero || fb.RowBytes < width * 4) return wb;
             byte* pBase = (byte*)fb.Address;
             int stride = fb.RowBytes;
 
@@ -295,6 +297,13 @@ sealed class GraphicsCatalog
         using (var srcFb = wb.Lock())
         using (var dstFb = cropped.Lock())
         {
+            if (srcFb.Address == IntPtr.Zero || dstFb.Address == IntPtr.Zero ||
+                srcFb.RowBytes < (minX + cropWidth) * 4 || dstFb.RowBytes < cropWidth * 4)
+            {
+                dstFb.Dispose();
+                cropped.Dispose();
+                return wb;
+            }
             byte* srcBase = (byte*)srcFb.Address;
             byte* dstBase = (byte*)dstFb.Address;
             int srcStride = srcFb.RowBytes;
@@ -327,18 +336,20 @@ sealed class GraphicsCatalog
                 {
                     var wb = WriteableBitmap.DecodeToWidth(stream, MaxDecodeWidth, BitmapInterpolationMode.HighQuality);
                     var result = AutoCrop(wb);
+                    if (!ReferenceEquals(result, wb)) wb.Dispose();
                     bitmaps.Add(key, result);
                     return result;
                 }
-                catch
+                catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
+                    if (!stream.CanSeek) continue;
                     stream.Position = 0;
                     var result = Bitmap.DecodeToWidth(stream, MaxDecodeWidth, BitmapInterpolationMode.HighQuality);
                     bitmaps.Add(key, result);
                     return result;
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
         }
         return null;
     }

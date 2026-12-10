@@ -18,9 +18,12 @@ internal static class PickerDialog
         Func<string, int, IReadOnlyList<(string Text, T Value)>> search, string watermark, string acceptLabel) where T : class =>
         ShowCore(owner, title, search, watermark, showAllInitially: true, groups, acceptLabel);
 
+    const int MaxResults = 300;
+
     static async Task<T?> ShowCore<T>(Window owner, string title, Func<string, int, IReadOnlyList<(string Text, T Value)>> search,
         string watermark, bool showAllInitially, IReadOnlyList<string>? groups = null, string acceptLabel = "OK") where T : class
     {
+        if (!owner.IsVisible) return null;
         T? result = null;
         var input = new TextBox { Watermark = Loc.S(watermark), Margin = new Thickness(0, 0, 0, 8) };
         var list = new ListBox { MinHeight = 260, SelectionMode = SelectionMode.Single };
@@ -36,19 +39,47 @@ internal static class PickerDialog
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsVisible = false,
         };
         IReadOnlyList<(string Text, T Value)> shown = [];
-        void Refresh()
+        var latest = new LatestSearch();
+        int searchVersion = 0;
+        bool isClosed = false;
+
+        async Task RefreshAsync(bool debounce)
         {
-            string query = input.Text?.Trim() ?? "";
-            shown = query.Length == 0 && !showAllInitially ? [] : search(query, Math.Max(0, group?.SelectedIndex ?? 0));
-            list.SelectedIndex = -1;
-            list.ItemsSource = shown.Select(x => x.Text).ToArray();
-            empty.IsVisible = showAllInitially && shown.Count == 0;
-            ok.IsEnabled = false;
+            int version = ++searchVersion;
+            try
+            {
+                string query = input.Text?.Trim() ?? "";
+                int groupIdx = Math.Max(0, group?.SelectedIndex ?? 0);
+                if (query.Length == 0 && !showAllInitially)
+                {
+                    latest.Cancel();
+                    shown = [];
+                    list.SelectedIndex = -1;
+                    list.ItemsSource = Array.Empty<string>();
+                    empty.IsVisible = false;
+                    ok.IsEnabled = false;
+                    return;
+                }
+                var found = await latest.RunAsync(ct =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var matches = search(query, groupIdx);
+                    return matches.Count <= MaxResults ? matches : matches.Take(MaxResults).ToArray();
+                }, debounce ? TimeSpan.FromMilliseconds(100) : TimeSpan.Zero);
+                if (isClosed || found is null || version != searchVersion) return;
+                shown = found;
+                list.SelectedIndex = -1;
+                list.ItemsSource = shown.Select(x => x.Text).ToArray();
+                empty.IsVisible = showAllInitially && shown.Count == 0;
+                ok.IsEnabled = false;
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", "picker search: " + ex); }
         }
-        input.TextChanged += (_, _) => Refresh();
-        if (group is not null) group.SelectionChanged += (_, _) => Refresh();
+        input.TextChanged += (_, _) => _ = RefreshAsync(debounce: true);
+        if (group is not null) group.SelectionChanged += (_, _) => _ = RefreshAsync(debounce: false);
         list.SelectionChanged += (_, _) => ok.IsEnabled = list.SelectedIndex >= 0;
-        if (showAllInitially) Refresh();
+        if (showAllInitially) _ = RefreshAsync(debounce: false);
         var window = new Window
         {
             Title = Loc.S(title), Width = group is null ? 480 : 520, Height = 460, CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -65,6 +96,7 @@ internal static class PickerDialog
         };
         // The search box takes the keyboard as soon as the picker opens, so typing needs no extra click.
         window.Opened += (_, _) => input.Focus();
+        window.Closed += (_, _) => { isClosed = true; latest.Cancel(); };
         void Accept()
         {
             if (list.SelectedIndex < 0 || list.SelectedIndex >= shown.Count) return;

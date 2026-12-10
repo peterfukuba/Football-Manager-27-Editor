@@ -286,4 +286,52 @@ public class LoanEditorTests
         Assert.Equal(BorrowSquad + 24, Q(BorrowTeam + 0x40));
         Assert.Equal(Holder, Q(TestWorld.Mainoo + LoanHolder));
     }
+
+    [Fact]
+    public void Read_and_SetTerms_handle_extended_loan_flags_matches_and_wage_copy()
+    {
+        const ulong LoanExt = 0x6200_2000;
+        var ext = _w.Memory.Map(LoanExt, 0x100);
+        TestWorld.Set64(ext, 0, TestWorld.ModuleBase + LoanVt);
+        BitConverter.GetBytes(2250).CopyTo(ext, 0x20);
+        BitConverter.GetBytes(2250).CopyTo(ext, LoanCreator.WageCopy);
+        PutDate(ext, 0x44, new DateOnly(2026, 7, 13));
+        PutDate(ext, 0x48, new DateOnly(2027, 5, 31));
+        PutDate(ext, 0x4C, new DateOnly(2026, 7, 13));
+        BitConverter.GetBytes(0x40 | LoanCreator.PlaysInCupMatches).CopyTo(ext, LoanCreator.Flags);
+        ext[LoanCreator.PurchaseAfterMatchesByte] = 15;
+        Set(Holder, LoanExt);
+
+        var editor = Editor();
+        var loan = editor.Read(Player())!;
+        Assert.False(loan.Terms.CanBeRecalled);
+        Assert.True(loan.Terms.PlaysInCupMatches);
+        Assert.Equal(15, loan.Terms.PurchaseAfterMatches);
+
+        editor.SetTerms(loan, new LoanTermsEdit(
+            Wage: 3100,
+            CanBeRecalled: true,
+            PlaysInCupMatches: false,
+            PurchaseAfterMatches: 25));
+
+        var raw = _w.Bytes(LoanExt, 0x100);
+        Assert.Equal(3100, BitConverter.ToInt32(raw, 0x20));
+        Assert.Equal(3100, BitConverter.ToInt32(raw, LoanCreator.WageCopy));
+        Assert.Equal(0x40 | LoanCreator.CanBeRecalledFlag, BitConverter.ToInt32(raw, LoanCreator.Flags));
+        Assert.Equal((byte)25, raw[LoanCreator.PurchaseAfterMatchesByte]);
+
+        var updated = editor.Read(Player())!;
+        Assert.True(updated.Terms.CanBeRecalled);
+        Assert.False(updated.Terms.PlaysInCupMatches);
+        Assert.Equal(25, updated.Terms.PurchaseAfterMatches);
+
+        editor.SetTerms(updated, new LoanTermsEdit(ClearPurchaseAfterMatches: true));
+        Assert.Equal((byte)0xFE, _w.Bytes(LoanExt, 0x100)[LoanCreator.PurchaseAfterMatchesByte]);
+        Assert.Null(editor.Read(Player())!.Terms.PurchaseAfterMatches);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            editor.SetTerms(editor.Read(Player())!, new LoanTermsEdit(PurchaseAfterMatches: 0)));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            editor.SetTerms(editor.Read(Player())!, new LoanTermsEdit(PurchaseAfterMatches: 101)));
+    }
 }

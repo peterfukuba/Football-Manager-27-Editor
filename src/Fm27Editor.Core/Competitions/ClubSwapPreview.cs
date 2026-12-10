@@ -6,7 +6,7 @@ using Fm27Editor.Core.Players;
 
 namespace Fm27Editor.Core.Competitions;
 
-public sealed record LeagueFixtureOffsets(uint FixtureVtable, uint NameVtable, int Home, int Away, int Name, int Competition, int Season, int Date);
+public sealed record LeagueFixtureOffsets(uint FixtureVtable, uint NameVtable, int Home, int Away, int Name, int Competition, int Season, int Date, int? SubstitutionRules = null);
 
 public sealed record ClubSwapOffsets(int TeamStadium, int FixtureStadium, int SecondaryStandings, int StandingTeam,
     int? StandingName, int TeamSeasonState, int Competitions, int ParticipationStride, int ParticipationStats,

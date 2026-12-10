@@ -23,6 +23,49 @@ public sealed class PlannedRetirements(IProcessMemory memory, OffsetProfile prof
 
     public IReadOnlyDictionary<uint, PlannedRetirement> ReadAll() => Snapshot().ByPerson;
 
+    /// <summary>Looks up one person's planned retirement via binary search on the sorted index (~1 syscall instead of N entries).</summary>
+    public PlannedRetirement? ReadForPerson(uint personId)
+    {
+        if (!IsSupported)
+            throw new InvalidOperationException("Planned retirements are not available for this build");
+        if (personId == 0 || personId == Blank) return null;
+        ulong root = moduleBase + profile.RetirementManagerRva!.Value;
+        ulong manager = memory.ReadUInt64(root);
+        if (manager == 0 || memory.ReadUInt64(manager) != moduleBase + ManagerVtable)
+            throw new StaleObjectException("Retirement manager is not available");
+        var index = memory.Read(manager + 0x90, 24);
+        var (indexBegin, count) = Header(index, 16);
+        if (count == 0) return null;
+        var indexed = memory.Read(indexBegin, checked(count * 16));
+
+        ulong pointer = 0;
+        int lo = 0, hi = count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            uint midPerson = BitConverter.ToUInt32(indexed, mid * 16);
+            if (midPerson == personId)
+            {
+                pointer = BitConverter.ToUInt64(indexed, mid * 16 + 8);
+                break;
+            }
+            if (midPerson < personId) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        if (pointer == 0) return null;
+
+        byte[] entry = memory.Read(pointer, 24);
+        uint entryPerson = BitConverter.ToUInt32(entry, 0);
+        if (entryPerson == 0)
+            throw new StaleObjectException("Retirement entry is invalid");
+        if (entryPerson != Blank && entryPerson != personId)
+            throw new StaleObjectException("Retirement index does not match its entry");
+        if (memory.ReadUInt64(root) != manager || memory.ReadUInt64(manager) != moduleBase + ManagerVtable ||
+            !memory.Read(manager + 0x90, 24).AsSpan().SequenceEqual(index))
+            throw new StaleObjectException("Retirement index changed while reading");
+        return entryPerson == Blank ? null : new PlannedRetirement(entryPerson, ReadDate(entry));
+    }
+
     internal RetirementSnapshot Snapshot()
     {
         if (!IsSupported)
@@ -38,14 +81,22 @@ public sealed class PlannedRetirements(IProcessMemory memory, OffsetProfile prof
         if (count != indexCount) throw new StaleObjectException("Retirement lists have different lengths");
         var pointers = count == 0 ? [] : memory.Read(begin, checked(count * 8));
         var indexed = count == 0 ? [] : memory.Read(indexBegin, checked(count * 16));
+        using var reads = new BulkReadScope(memory);
+        var entryAddrs = new ulong[count];
+        for (int i = 0; i < count; i++)
+        {
+            ulong p = BitConverter.ToUInt64(pointers, i * 8);
+            if (p == 0) throw new StaleObjectException("Retirement entry is null");
+            entryAddrs[i] = p;
+        }
+        if (count > 0) reads.Prefetch(entryAddrs, 24);
         var byPointer = new Dictionary<ulong, PlannedRetirement>();
         var byPerson = new Dictionary<uint, PlannedRetirement>();
         var entries = new List<byte[]>(count);
         for (int i = 0; i < count; i++)
         {
-            ulong pointer = BitConverter.ToUInt64(pointers, i * 8);
-            if (pointer == 0) throw new StaleObjectException("Retirement entry is null");
-            byte[] entry = memory.Read(pointer, 24);
+            ulong pointer = entryAddrs[i];
+            byte[] entry = reads.Memory.Read(pointer, 24);
             entries.Add(entry);
             uint person = BitConverter.ToUInt32(entry, 0);
             var record = new PlannedRetirement(person, ReadDate(entry));

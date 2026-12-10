@@ -16,6 +16,14 @@ public sealed record SavedFreezes(SavedFrozenPlayer[] Players, SavedFrozenClub[]
 [JsonSerializable(typeof(Dictionary<string, SavedFreezes>))]
 internal partial class FreezeJsonContext : JsonSerializerContext;
 
+public sealed record FreezeResolveResult(
+    IReadOnlyList<FrozenPlayer> Players,
+    IReadOnlyList<ClubBalanceFreezer> Clubs,
+    IReadOnlyList<FrozenStaff> Staff,
+    IReadOnlyList<SavedFrozenPlayer> UnresolvedPlayers,
+    IReadOnlyList<SavedFrozenClub> UnresolvedClubs,
+    IReadOnlyList<SavedFrozenStaff> UnresolvedStaff);
+
 public static class FreezeStore
 {
     /// <summary>Like FMLibreEditor, keys a career by storefront and its human-manager IDs.</summary>
@@ -66,24 +74,66 @@ public static class FreezeStore
     public static (IReadOnlyList<FrozenPlayer> Players, IReadOnlyList<ClubBalanceFreezer> Clubs, IReadOnlyList<FrozenStaff> Staff) Resolve(
         SavedFreezes saved, IEnumerable<PlayerRecord> players, IEnumerable<ClubEntry> clubs, IEnumerable<StaffRecord>? staff = null)
     {
+        var detailed = ResolveDetailed(saved, players, clubs, staff);
+        return (detailed.Players, detailed.Clubs, detailed.Staff);
+    }
+
+    /// <summary>
+    /// Resolve saved IDs against fresh records while separating missing or ambiguous entries
+    /// so valid frozen entries can still run when some previously saved IDs retire or leave the database.
+    /// </summary>
+    public static FreezeResolveResult ResolveDetailed(
+        SavedFreezes saved, IEnumerable<PlayerRecord> players, IEnumerable<ClubEntry> clubs, IEnumerable<StaffRecord>? staff = null)
+    {
         var playerIds = players.Where(p => p.Id is > 0).GroupBy(p => p.Id!.Value).ToDictionary(g => g.Key, g => g.ToArray());
         var clubIds = clubs.Where(c => c.Id is > 0).GroupBy(c => c.Id!.Value).ToDictionary(g => g.Key, g => g.ToArray());
         var staffIds = (staff ?? []).Where(s => s.Id > 0).GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.ToArray());
         var restoredPlayers = new List<FrozenPlayer>();
         var restoredClubs = new List<ClubBalanceFreezer>();
         var restoredStaff = new List<FrozenStaff>();
-        foreach (var p in saved.Players)
+        var unresolvedPlayers = new List<SavedFrozenPlayer>();
+        var unresolvedClubs = new List<SavedFrozenClub>();
+        var unresolvedStaff = new List<SavedFrozenStaff>();
+
+        foreach (var p in DeduplicateById(saved.Players, x => x.Id))
+        {
             if (playerIds.TryGetValue(p.Id, out var found) && found.Length == 1)
                 restoredPlayers.Add(new FrozenPlayer(p.Id, found[0].Address, p.Fields));
-        foreach (var c in saved.Clubs)
+            else
+                unresolvedPlayers.Add(p);
+        }
+        foreach (var c in DeduplicateById(saved.Clubs, x => x.Id))
+        {
             if (clubIds.TryGetValue(c.Id, out var found) && found.Length == 1)
                 restoredClubs.Add(new ClubBalanceFreezer(c.Id, found[0].Address, c.Balance, c.Mode));
+            else
+                unresolvedClubs.Add(c);
+        }
         if (saved.Staff is not null)
         {
-            foreach (var s in saved.Staff)
+            foreach (var s in DeduplicateById(saved.Staff, x => x.Id))
+            {
                 if (staffIds.TryGetValue(s.Id, out var found) && found.Length == 1)
                     restoredStaff.Add(new FrozenStaff(s.Id, found[0].Address, found[0].StaffAddress, s.Fields, s.CurrentAbility));
+                else
+                    unresolvedStaff.Add(s);
+            }
         }
-        return (restoredPlayers, restoredClubs, restoredStaff);
+        return new FreezeResolveResult(restoredPlayers, restoredClubs, restoredStaff, unresolvedPlayers, unresolvedClubs, unresolvedStaff);
+    }
+
+    static IReadOnlyList<T> DeduplicateById<T>(IEnumerable<T> items, Func<T, int> idOf)
+    {
+        var map = new Dictionary<int, T>();
+        var order = new List<int>();
+        foreach (var item in items)
+        {
+            int id = idOf(item);
+            if (!map.ContainsKey(id)) order.Add(id);
+            map[id] = item;
+        }
+        var deduped = new List<T>(order.Count);
+        foreach (int id in order) deduped.Add(map[id]);
+        return deduped;
     }
 }

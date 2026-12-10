@@ -7,7 +7,7 @@ namespace Fm27Editor.Core.Clubs;
 /// <summary>Read-only discovery in the already identified transfer manager; uncertainty retains the heap fallback.</summary>
 internal static class OwnedTransferDeals
 {
-    const int MaxOffers = 100_000;
+    const int MaxOffers = 500_000;
 
     public static IReadOnlyList<ulong>? Read(IProcessMemory memory, OffsetProfile profile, ulong moduleBase,
         IReadOnlyList<ulong> dealVtables)

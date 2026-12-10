@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using Fm27Editor.Core.Agents;
 using Fm27Editor.Core.Discovery;
 using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.Competitions;
@@ -33,10 +36,12 @@ using Fm27Editor.Core.Verification;
 //   keepplaying <id>|batch <ids...> [--write]   remove a planned retirement
 //   nationtv <nation>                  the 20 transfer-value tiers (men and women); nationtv <nation> set <men|women> <i> <v> [--write]
 //   referees [name]                    the game's referees, and refset <id|name> <field> <value> [--write]
+//   agents [name]                      read-only list of agents (patience, fee demands, willingness to tout, ownership, clients)
 //   globals [n]                        clubs anchor and the global arrays derived from it (read-only)//   gamecheck [feature]                read every feature on the attached build; gamewrites runs the write smoke test
 //   loans [name]                       every player the game has out on loan
 //   loan show|recall <id> [--write]    inspect or recall a loan; loan set <id> wage=|started=|expires=|signed=|
 //                                      agreed=|buyback=|monthly=|unused= [--write] edits the loan contract
+//   repair-names [--restore-first bad=good] [--restore-last id:bad=good:slab] [--repoint id:first:last:nation] [--write]
 string offsetsDir = Environment.GetEnvironmentVariable("FM27_OFFSETS") ?? Path.Combine(AppContext.BaseDirectory, "offsets");
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 try
@@ -116,6 +121,8 @@ try
         "allowat" => AllowAtCommand(Convert.ToUInt64(args[1].Replace("0x", ""), 16)),
         "nationtv" => NationTvCommand(args[1..]),
         "referees" => RefereesCommand(args.Length > 1 ? string.Join(' ', args[1..]) : null),
+        "agents" => AgentsCommand(args.Length > 1 ? string.Join(' ', args[1..]) : null),
+        "agent-setup" => AgentSetupCommand(args[1..]),
         "refset" => RefereeSetCommand(args[1], args[2], int.Parse(args[3]), args.Contains("--write")),
         "refsurvey" => RefereeSurveyCommand(),
         "loan" => LoanCommand(args[1..]),
@@ -287,6 +294,8 @@ try
         "compvar" => CompVarCommand(args[1..]),
         "comprules" => CompRulesCommand(args[1..]),
         "compset" => CompSetCommand(args[1..]),
+        "compfixturesubs" => CompFixtureSubsCommand(args[1..]),
+        "compmedals" => CompMedalsCommand(args[1..]),
         "awards" => AwardsCommand(string.Join(" ", args[1..])),
         "nationcap" => NationCapCommand(string.Join(" ", args[1..])),
         "nationteams" => NationTeamsCommand(string.Join(" ", args[1..])),
@@ -371,6 +380,7 @@ try
         "delclubrel" => ClubRelDeleteCommand(int.Parse(args[1]), int.Parse(args[2])),
         "setclubrel" => ClubRelCommand(int.Parse(args[1]), args[2..]),
         "probe" => Probe(Convert.ToUInt64(args[1], 16), Convert.ToInt32(args[2], 16), int.Parse(args[3]), args[4..]),
+        "repair-names" => RepairNamesCommand(args[1..]),
         _ => Usage(),
     };
 }
@@ -387,6 +397,152 @@ int Usage()
 }
 
 GameSession Attach(bool writable) => GameSession.Attach(GameSession.LoadProfiles(offsetsDir), writable);
+
+int RepairNamesCommand(string[] cmdArgs)
+{
+    var restoreFirsts = new List<(string Bad, string Good)>();
+    var restoreLasts = new List<(int SampleId, string Bad, string Good, string SlabKey)>();
+    var repoints = new List<(int PlayerId, string First, string Last, string Nation)>();
+    bool write = false;
+
+    for (int i = 0; i < cmdArgs.Length; i++)
+    {
+        string a = cmdArgs[i];
+        string Next() => i + 1 < cmdArgs.Length ? cmdArgs[++i] : throw new ArgumentException($"Missing value after {a}");
+        switch (a)
+        {
+            case "--write":
+                write = true;
+                break;
+            case "--restore-first":
+            {
+                string val = Next();
+                int eq = val.IndexOf('=');
+                if (eq <= 0 || eq == val.Length - 1) throw new ArgumentException($"Invalid --restore-first '{val}' (expected bad=good)");
+                restoreFirsts.Add((val[..eq], val[(eq + 1)..]));
+                break;
+            }
+            case "--restore-last":
+            {
+                string val = Next();
+                var parts = val.Split(':', 3);
+                int eq = parts.Length == 3 ? parts[1].IndexOf('=') : -1;
+                if (parts.Length != 3 || !int.TryParse(parts[0], out int sampleId) || eq <= 0 || eq == parts[1].Length - 1 || parts[2].Length == 0)
+                    throw new ArgumentException($"Invalid --restore-last '{val}' (expected id:bad=good:slabKey)");
+                restoreLasts.Add((sampleId, parts[1][..eq], parts[1][(eq + 1)..], parts[2]));
+                break;
+            }
+            case "--repoint":
+            {
+                string val = Next();
+                var parts = val.Split(':', 4);
+                if (parts.Length != 4 || !int.TryParse(parts[0], out int pid) || parts[1].Length == 0 || parts[2].Length == 0 || parts[3].Length == 0)
+                    throw new ArgumentException($"Invalid --repoint '{val}' (expected id:first:last:nation)");
+                repoints.Add((pid, parts[1], parts[2], parts[3]));
+                break;
+            }
+            default:
+                throw new ArgumentException($"Unknown option: {a}");
+        }
+    }
+
+    if (restoreFirsts.Count == 0 && restoreLasts.Count == 0 && repoints.Count == 0)
+        return Usage();
+
+    using var session = Attach(writable: write);
+    var players = session.Players.LoadAll();
+    var repair = new NamePoolRepair(session.Memory, session.Profile, session.ModuleBase);
+
+    var sharedReplacements = new List<SharedNameReplacement>();
+    var slabReuses = new List<SlabReuseReplacement>();
+    var playerRepoints = new List<PlayerNameRepoint>();
+    var detachedSlabs = new Dictionary<string, (ulong StringAddress, string Text)>(StringComparer.Ordinal);
+    var restoredFirstEntries = new HashSet<ulong>();
+    var restoredLastEntries = new HashSet<ulong>();
+    var checkPlayers = new List<PlayerRecord>();
+
+    foreach (var (bad, good) in restoreFirsts)
+    {
+        var corruptedSnaps = players
+            .Where(p => string.Equals(p.FirstName, bad, StringComparison.Ordinal))
+            .Select(p => repair.ReadPlayerNameEntry(p, isLastName: false))
+            .Where(s => s is not null && string.Equals(s.Text, bad, StringComparison.Ordinal))
+            .Select(s => s!)
+            .DistinctBy(s => s.EntryAddress)
+            .ToList();
+        if (corruptedSnaps.Count != 1)
+            throw new InvalidOperationException($"Expected 1 corrupted FirstName entry for '{bad}', found {corruptedSnaps.Count}");
+        var badSnap = corruptedSnaps[0];
+
+        var goodSnap = players
+            .Where(p => string.Equals(p.FirstName, good, StringComparison.Ordinal))
+            .Select(p => repair.ReadPlayerNameEntry(p, isLastName: false))
+            .FirstOrDefault(s => s is not null && string.Equals(s.Text, good, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"Could not find existing native FirstName '{good}'");
+
+        sharedReplacements.Add(new(badSnap.EntryAddress, bad, goodSnap.StringAddress, good));
+        detachedSlabs[bad] = (badSnap.StringAddress, bad);
+        restoredFirstEntries.Add(badSnap.EntryAddress);
+    }
+
+    foreach (var (sampleId, bad, good, slabKey) in restoreLasts)
+    {
+        if (!detachedSlabs.TryGetValue(slabKey, out var slab))
+            throw new InvalidOperationException($"No detached slab registered under key '{slabKey}'");
+        var sample = players.FirstOrDefault(p => p.Id == sampleId)
+            ?? throw new InvalidOperationException($"Sample player ID {sampleId} not found");
+        var lastSnap = repair.ReadPlayerNameEntry(sample, isLastName: true)
+            ?? throw new InvalidOperationException($"Sample player {sampleId} has no LastName entry");
+        if (!string.Equals(lastSnap.Text, bad, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Sample player {sampleId} LastName is '{lastSnap.Text}', expected '{bad}'");
+
+        slabReuses.Add(new(lastSnap.EntryAddress, bad, slab.StringAddress, slab.Text, good));
+        restoredLastEntries.Add(lastSnap.EntryAddress);
+        checkPlayers.Add(sample);
+    }
+
+    foreach (var (pid, firstText, lastText, nation) in repoints)
+    {
+        var targetPlayer = players.FirstOrDefault(p => p.Id == pid)
+            ?? throw new InvalidOperationException($"Player ID {pid} not found");
+        var firstSnap = players
+            .Where(p => string.Equals(p.FirstName, firstText, StringComparison.Ordinal))
+            .Select(p => repair.ReadPlayerNameEntry(p, isLastName: false))
+            .FirstOrDefault(s => s is not null && string.Equals(s.Text, firstText, StringComparison.Ordinal) && !restoredFirstEntries.Contains(s.EntryAddress))
+            ?? throw new InvalidOperationException($"Could not find clean FirstName entry '{firstText}'");
+        var lastSnap = players
+            .Where(p => string.Equals(p.LastName, lastText, StringComparison.Ordinal) &&
+                        string.Equals(p.Nationality?.Name, nation, StringComparison.OrdinalIgnoreCase))
+            .Select(p => repair.ReadPlayerNameEntry(p, isLastName: true))
+            .FirstOrDefault(s => s is not null && string.Equals(s.Text, lastText, StringComparison.Ordinal) && !restoredLastEntries.Contains(s.EntryAddress))
+            ?? throw new InvalidOperationException($"Could not find clean LastName entry '{lastText}' for nation '{nation}'");
+
+        playerRepoints.Add(new(targetPlayer, firstSnap.EntryAddress, lastSnap.EntryAddress));
+        checkPlayers.Add(targetPlayer);
+    }
+
+    var plan = repair.Plan(sharedReplacements, slabReuses, playerRepoints);
+    Console.WriteLine($"Name repair plan: {plan.Guards.Count} guard(s), {plan.Writes.Count} write(s)");
+    foreach (string line in plan.Summary)
+        Console.WriteLine("  " + line);
+
+    if (!write)
+    {
+        Console.WriteLine("Dry run (no --write): nothing modified.");
+        return 0;
+    }
+
+    repair.Apply(plan);
+    Console.WriteLine("Applied name repair plan cleanly. Reloaded players:");
+    foreach (var p in checkPlayers)
+    {
+        var fresh = session.Players.Reload(p.Address);
+        Console.WriteLine(fresh is null
+            ? $"  ID {p.Id}: reload returned null"
+            : $"  ID {p.Id}: First='{fresh.FirstName}', Last='{fresh.LastName}', Full='{fresh.FullName}'");
+    }
+    return 0;
+}
 
 // healthprofile: read a sample of every module with the loaded profile and print PASS/FAIL per module.
 // healthodd: list the players behind the healthprofile players/contracts near-misses (first 400 records).
@@ -1673,6 +1829,386 @@ int RefereesCommand(string? filter)
     return 0;
 }
 
+int AgentsCommand(string? filter)
+{
+    using var session = Attach(writable: false);
+    var sw = Stopwatch.StartNew();
+    var all = session.ReadAgents();
+    Console.WriteLine($"{all.Count:N0} agents in {sw.ElapsedMilliseconds} ms");
+    int shown = 0;
+    foreach (var a in all)
+    {
+        if (filter is { Length: > 0 } && !a.DisplayName.Contains(filter, StringComparison.OrdinalIgnoreCase)) continue;
+        Console.WriteLine($"{a.UniqueId,11} {a.DisplayName,-28} clients {a.ClientCount,4} pat {a.Patience,2} fee {a.FeeDemands,2} tout {a.WillingnessToTout,2} own {a.PlayerOwnership,2} born {a.DateOfBirth:yyyy-MM-dd} 0x{a.Address:X}");
+        shown++;
+    }
+    Console.WriteLine($"{shown} shown");
+    return 0;
+}
+
+int AgentSetupCommand(string[] cmdArgs)
+{
+    string? first = null, last = null, common = null;
+    var clientIds = new List<int>();
+    int? explicitAgentId = null;
+    bool write = false;
+
+    for (int i = 0; i < cmdArgs.Length; i++)
+    {
+        string a = cmdArgs[i];
+        string Next() => i + 1 < cmdArgs.Length ? cmdArgs[++i] : throw new ArgumentException($"Missing value after {a}");
+        switch (a)
+        {
+            case "--first": first = Next(); break;
+            case "--last": last = Next(); break;
+            case "--common": common = Next(); break;
+            case "--clients":
+                foreach (string part in Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    clientIds.Add(int.Parse(part, CultureInfo.InvariantCulture));
+                break;
+            case "--agent": explicitAgentId = int.Parse(Next(), CultureInfo.InvariantCulture); break;
+            case "--write": write = true; break;
+            default: throw new ArgumentException($"Unknown option: {a}");
+        }
+    }
+
+    if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(last))
+        throw new ArgumentException("Usage: agent-setup --first <first> --last <last> [--common <common>] [--clients <id1,id2>] [--agent <id>] [--write]");
+
+    using var session = Attach(writable: write);
+    var players = session.Players.LoadAll();
+    var staff = session.Staff.LoadAll();
+    var agents = session.ReadAgents(players);
+    var referees = RefereeDirectory.Supported(session.Profile.Officials) ? session.ReadReferees() : [];
+    var nations = session.Nations.LoadAll().ToDictionary(n => n.Address, n => n.DisplayName);
+
+    var managers = staff.Where(s => s.Kind.Manager).ToList();
+    Console.WriteLine($"Human/manager candidates ({managers.Count}):");
+    foreach (var m in managers)
+        Console.WriteLine($"  ID {m.Id,11}  {m.DisplayName,-28}  DOB {m.DateOfBirth:yyyy-MM-dd}  Nat {m.Nationality?.DisplayName ?? "?"}  Club {m.Club?.DisplayName ?? "-"} (0x{m.Club?.Address ?? 0:X})");
+
+    var human = managers.FirstOrDefault(m => m.Club is not null && m.DateOfBirth is not null && m.Nationality is not null)
+        ?? throw new InvalidOperationException("Could not identify active Human Manager with Club, DOB, and Nationality");
+    var humanDob = human.DateOfBirth!.Value;
+    var humanNation = human.Nationality!;
+    var humanClub = human.Club!;
+    ulong humanPerson = session.PersonOf(human);
+    Console.WriteLine($"Using manager: {human.DisplayName} (person 0x{humanPerson:X}, DOB {humanDob:yyyy-MM-dd}, Nat {humanNation.DisplayName} 0x{humanNation.Address:X}, Club {humanClub.DisplayName} 0x{humanClub.Address:X})");
+
+    // Count every NameEntry reference across players, staff, agents, and referees.
+    var mem = session.Memory;
+    var entryUseCount = new Dictionary<ulong, int>();
+    var entryByText = new Dictionary<string, ulong>(StringComparer.Ordinal);
+    var entryTextCache = new Dictionary<ulong, string?>();
+
+    string? ReadEntryText(ulong entryAddr)
+    {
+        if (entryAddr == 0) return null;
+        if (entryTextCache.TryGetValue(entryAddr, out string? cached)) return cached;
+        string? text = null;
+        Span<byte> ptr = stackalloc byte[8];
+        if (mem.TryRead(entryAddr, ptr))
+        {
+            ulong strAddr = BitConverter.ToUInt64(ptr);
+            Span<byte> lenBytes = stackalloc byte[4];
+            if (strAddr != 0 && mem.TryRead(strAddr, lenBytes))
+            {
+                int len = BitConverter.ToInt32(lenBytes);
+                if (len is > 0 and <= 200)
+                {
+                    var utf8 = new byte[len];
+                    if (mem.TryRead(strAddr + 4, utf8))
+                        text = Encoding.UTF8.GetString(utf8);
+                }
+            }
+        }
+        entryTextCache[entryAddr] = text;
+        return text;
+    }
+
+    bool TryInspectSlab(ulong entryAddr, out ulong strAddr, out string text, out int refCount, out int maxSlabUtf8Bytes)
+    {
+        strAddr = 0; text = ""; refCount = 0; maxSlabUtf8Bytes = 0;
+        Span<byte> ptr = stackalloc byte[8];
+        if (entryAddr == 0 || !mem.TryRead(entryAddr, ptr)) return false;
+        strAddr = BitConverter.ToUInt64(ptr);
+        if (strAddr == 0) return false;
+        string? readText = ReadEntryText(entryAddr);
+        if (string.IsNullOrEmpty(readText)) return false;
+        text = readText;
+        Span<byte> header = stackalloc byte[12];
+        if (!mem.TryRead(strAddr - 0x0C, header)) return false;
+        int sizeWord = BitConverter.ToInt32(header);
+        refCount = BitConverter.ToInt32(header[8..]);
+        int oldLen = Encoding.UTF8.GetByteCount(text);
+        if (sizeWord != oldLen + 9) return false;
+        maxSlabUtf8Bytes = oldLen <= 15 ? 15 : oldLen <= 47 ? 47 : 0;
+        return maxSlabUtf8Bytes > 0;
+    }
+
+    void TallyEntry(ulong entryAddr)
+    {
+        if (entryAddr == 0) return;
+        entryUseCount[entryAddr] = entryUseCount.GetValueOrDefault(entryAddr) + 1;
+        if (ReadEntryText(entryAddr) is { Length: > 0 } t)
+            entryByText.TryAdd(t, entryAddr);
+    }
+
+    void TallySlot(ulong slotAddr)
+    {
+        var ptr = new byte[8];
+        if (mem.TryRead(slotAddr, ptr))
+            TallyEntry(BitConverter.ToUInt64(ptr));
+    }
+
+    var profile = session.Profile;
+    foreach (var p in players)
+    {
+        var po = PersonOwner.Of(p, profile);
+        if (profile.Fields.FirstName >= 0) TallySlot(po.At(profile.Fields.FirstName));
+        if (profile.Fields.LastName >= 0) TallySlot(po.At(profile.Fields.LastName));
+        if (profile.Fields.CommonName >= 0) TallySlot(po.At(profile.Fields.CommonName));
+    }
+    if (profile.Staff is { } sOff)
+    {
+        foreach (var s in staff)
+        {
+            if (s.Address == 0) continue;
+            if (sOff.FirstName >= 0) TallySlot(s.Address + (ulong)sOff.FirstName);
+            if (sOff.LastName >= 0) TallySlot(s.Address + (ulong)sOff.LastName);
+            if (sOff.CommonName >= 0) TallySlot(s.Address + (ulong)sOff.CommonName);
+        }
+    }
+    var agentDir = session.Agents;
+    foreach (var ag in agents)
+    {
+        TallyEntry(agentDir.ReadNameEntryAddress(ag.Address, AgentNameSlot.FirstName));
+        TallyEntry(agentDir.ReadNameEntryAddress(ag.Address, AgentNameSlot.LastName));
+        TallyEntry(agentDir.ReadNameEntryAddress(ag.Address, AgentNameSlot.CommonName));
+    }
+    if (profile.Officials is { } oOff)
+    {
+        foreach (var r in referees)
+        {
+            TallySlot(r.Address + (ulong)oOff.FirstName);
+            TallySlot(r.Address + (ulong)oOff.LastName);
+            TallySlot(r.Address + (ulong)oOff.CommonName);
+        }
+    }
+
+    bool SlotFitsUnshared(AgentRecord ag, AgentNameSlot slot, string desiredText)
+    {
+        ulong entry = agentDir.ReadNameEntryAddress(ag.Address, slot);
+        int needBytes = Encoding.UTF8.GetByteCount(desiredText);
+        return entry != 0
+            && entryUseCount.GetValueOrDefault(entry) == 1
+            && TryInspectSlab(entry, out _, out _, out int rc, out int cap)
+            && rc == 1
+            && needBytes <= cap;
+    }
+
+    AgentRecord target;
+    if (explicitAgentId is { } aid)
+    {
+        target = agents.FirstOrDefault(a => a.UniqueId == aid)
+            ?? throw new InvalidOperationException($"Agent ID {aid} not found");
+    }
+    else
+    {
+        var zeroClient = agents.Where(a => a.ClientCount == 0).ToList();
+        if (zeroClient.Count == 0) throw new InvalidOperationException("No 0-client agents available to repurpose");
+        bool firstInPool = entryByText.ContainsKey(first);
+        bool lastInPool = entryByText.ContainsKey(last);
+        int ScoreAgent(AgentRecord a) =>
+            (firstInPool || SlotFitsUnshared(a, AgentNameSlot.FirstName, first) ? 1 : 0) +
+            (lastInPool || SlotFitsUnshared(a, AgentNameSlot.LastName, last) ? 1 : 0);
+        target = zeroClient
+            .OrderByDescending(ScoreAgent)
+            .First();
+    }
+
+    var reservedRenameEntries = new HashSet<ulong>();
+    (ulong EntryAddress, string? RenameFrom, string Strategy, AgentRecord? DonorAgent, AgentNameSlot DonorSlot) ResolveNameSlot(AgentNameSlot slot, string? desired)
+    {
+        if (string.IsNullOrWhiteSpace(desired))
+            return (0, null, "Clear CommonName (display falls back to First + Last)", null, default);
+        if (entryByText.TryGetValue(desired, out ulong exactEntry) && !reservedRenameEntries.Contains(exactEntry))
+            return (exactEntry, null, $"Reuse existing NameEntry 0x{exactEntry:X} ('{desired}')", null, default);
+
+        int needBytes = Encoding.UTF8.GetByteCount(desired);
+        ulong ownEntry = agentDir.ReadNameEntryAddress(target.Address, slot);
+        if (ownEntry != 0
+            && reservedRenameEntries.Add(ownEntry)
+            && entryUseCount.GetValueOrDefault(ownEntry) == 1
+            && TryInspectSlab(ownEntry, out _, out string oldOwn, out int rcOwn, out int capOwn)
+            && rcOwn == 1
+            && needBytes <= capOwn)
+        {
+            return (ownEntry, oldOwn, $"Rename target agent's own unshared NameEntry 0x{ownEntry:X} (users=1, refCount=1, cap={capOwn}B): '{oldOwn}' -> '{desired}'", null, default);
+        }
+        if (ownEntry != 0) reservedRenameEntries.Remove(ownEntry);
+
+        // Fall back to strictly unshared entries belonging to another 0-client agent, preferring matching slot.
+        AgentNameSlot[] slotOrder = new[] { slot, AgentNameSlot.CommonName, AgentNameSlot.FirstName, AgentNameSlot.LastName }.Distinct().ToArray();
+        foreach (var candSlot in slotOrder)
+        {
+            foreach (var candidateAgent in agents.Where(a => a.ClientCount == 0 && a.Address != target.Address))
+            {
+                ulong candEntry = agentDir.ReadNameEntryAddress(candidateAgent.Address, candSlot);
+                if (candEntry == 0 || reservedRenameEntries.Contains(candEntry)) continue;
+                if (entryUseCount.GetValueOrDefault(candEntry) != 1) continue;
+                if (!TryInspectSlab(candEntry, out _, out string oldCand, out int rcCand, out int capCand)) continue;
+                if (rcCand != 1 || needBytes > capCand) continue;
+                reservedRenameEntries.Add(candEntry);
+                return (candEntry, oldCand, $"Borrow & detach 0-client agent ID {candidateAgent.UniqueId} {candSlot} NameEntry 0x{candEntry:X} (users=1, refCount=1, cap={capCand}B): '{oldCand}' -> '{desired}'", candidateAgent, candSlot);
+            }
+        }
+
+        if (slot == AgentNameSlot.CommonName)
+            return (0, null, $"Clear CommonName (no unshared >={needBytes}B entry available; FM displays '{first} {last}')", null, default);
+
+        throw new InvalidOperationException($"No unshared NameEntry available with >={needBytes}B capacity for '{desired}'");
+    }
+
+    var firstPlan = ResolveNameSlot(AgentNameSlot.FirstName, first);
+    var lastPlan = ResolveNameSlot(AgentNameSlot.LastName, last);
+    var commonPlan = ResolveNameSlot(AgentNameSlot.CommonName, common);
+
+    ulong PickDonorReplacement(AgentNameSlot donorSlot)
+    {
+        ulong targetOld = agentDir.ReadNameEntryAddress(target.Address, donorSlot);
+        if (targetOld != 0 && !reservedRenameEntries.Contains(targetOld)) return targetOld;
+        if (donorSlot == AgentNameSlot.CommonName) return 0;
+        foreach (var kv in entryByText)
+            if (!reservedRenameEntries.Contains(kv.Value)) return kv.Value;
+        throw new InvalidOperationException($"No replacement NameEntry found for donor {donorSlot}");
+    }
+
+    var donorRepoints = new List<(AgentRecord Donor, AgentNameSlot Slot, ulong Replacement, string ReplacementText)>();
+    foreach (var planItem in new[] { firstPlan, lastPlan, commonPlan })
+    {
+        if (planItem.DonorAgent is not { } donor) continue;
+        ulong repAddr = PickDonorReplacement(planItem.DonorSlot);
+        string repText = repAddr == 0 ? "<none>" : (ReadEntryText(repAddr) ?? $"0x{repAddr:X}");
+        donorRepoints.Add((donor, planItem.DonorSlot, repAddr, repText));
+    }
+
+    var clientPlayers = new List<PlayerRecord>();
+    foreach (int pid in clientIds)
+    {
+        var p = players.FirstOrDefault(x => x.Id == pid)
+            ?? throw new InvalidOperationException($"Client player ID {pid} not found");
+        clientPlayers.Add(p);
+    }
+
+    var fieldValues = new (AgentField Field, int Value)[]
+    {
+        (AgentField.Patience, 20),
+        (AgentField.FeeDemands, 1),
+        (AgentField.WillingnessToTout, 1),
+        (AgentField.PlayerOwnership, 15),
+        (AgentField.Adaptability, 18),
+        (AgentField.Ambition, 15),
+        (AgentField.Loyalty, 20),
+        (AgentField.Pressure, 20),
+        (AgentField.Professionalism, 20),
+        (AgentField.Sportsmanship, 20),
+        (AgentField.Temperament, 20),
+        (AgentField.Controversy, 1),
+    };
+
+    Console.WriteLine();
+    Console.WriteLine($"Target Agent: ID {target.UniqueId} '{target.DisplayName}' at 0x{target.Address:X} (clients={target.ClientCount}, born={target.DateOfBirth:yyyy-MM-dd}, nat={nations.GetValueOrDefault(target.NationAddress, "?")}, base={nations.GetValueOrDefault(target.BaseNationAddress, "?")})");
+    Console.WriteLine($"  FirstName : {firstPlan.Strategy}");
+    Console.WriteLine($"  LastName  : {lastPlan.Strategy}");
+    Console.WriteLine($"  CommonName: {commonPlan.Strategy}");
+    foreach (var (donor, dSlot, repAddr, repText) in donorRepoints)
+        Console.WriteLine($"  DonorFix  : Repoint donor ID {donor.UniqueId} ('{donor.DisplayName}') {dSlot} -> '{repText}' (0x{repAddr:X}) before rename");
+    Console.WriteLine($"  DOB       : {target.DateOfBirth:yyyy-MM-dd} -> {humanDob:yyyy-MM-dd}");
+    Console.WriteLine($"  Nation    : {nations.GetValueOrDefault(target.NationAddress, "?")} -> {humanNation.DisplayName}");
+    Console.WriteLine($"  BaseNation: {nations.GetValueOrDefault(target.BaseNationAddress, "?")} -> {humanNation.DisplayName}");
+    Console.WriteLine($"  Fields    : {string.Join(", ", fieldValues.Select(f => $"{f.Field}={f.Value}"))}");
+    Console.WriteLine($"  Relations : LikesPerson '{human.DisplayName}' (100), LikesTeam '{humanClub.DisplayName}' (100)");
+    foreach (var cp in clientPlayers)
+    {
+        ulong prev = session.ReadPlayerAgentAddress(cp);
+        string prevName = prev == 0 ? "None" : (session.Agents.Read(prev)?.DisplayName ?? $"0x{prev:X}");
+        Console.WriteLine($"  Client    : ID {cp.Id} {cp.DisplayName} (current agent: {prevName})");
+    }
+
+    if (!write)
+    {
+        Console.WriteLine("Dry run (no --write): nothing modified.");
+        return 0;
+    }
+
+    foreach (var (donor, dSlot, repAddr, _) in donorRepoints)
+    {
+        var freshDonor = session.Agents.Read(donor.Address) ?? throw new InvalidOperationException($"Donor agent 0x{donor.Address:X} vanished");
+        session.SetAgentNameEntry(freshDonor, dSlot, repAddr);
+    }
+
+    if (firstPlan.RenameFrom is { } r1) session.RenameUnsharedNameEntry(firstPlan.EntryAddress, r1, first);
+    if (lastPlan.RenameFrom is { } r2) session.RenameUnsharedNameEntry(lastPlan.EntryAddress, r2, last);
+    if (commonPlan.RenameFrom is { } r3 && common is not null) session.RenameUnsharedNameEntry(commonPlan.EntryAddress, r3, common);
+
+    AgentRecord ReloadChecked() =>
+        session.Agents.Read(target.Address) ?? throw new InvalidOperationException("Target agent vanished after write");
+
+    var cur = target;
+    session.SetAgentNameEntry(cur, AgentNameSlot.FirstName, firstPlan.EntryAddress);
+    cur = ReloadChecked();
+    session.SetAgentNameEntry(cur, AgentNameSlot.LastName, lastPlan.EntryAddress);
+    cur = ReloadChecked();
+    session.SetAgentNameEntry(cur, AgentNameSlot.CommonName, commonPlan.EntryAddress);
+    cur = ReloadChecked();
+    session.SetAgentDateOfBirth(cur, humanDob);
+    cur = ReloadChecked();
+    session.SetAgentNationality(cur, humanNation.Address);
+    cur = ReloadChecked();
+    session.SetAgentBaseNation(cur, humanNation.Address);
+    cur = ReloadChecked();
+    foreach (var (field, value) in fieldValues)
+    {
+        session.SetAgent(cur, field, value);
+        cur = ReloadChecked();
+    }
+
+    var owner = session.Owner(cur);
+    var statuses = session.ReadStatuses(owner);
+    byte likesPersonCode = (byte)(profile.Relations?.LikesPersonType ?? throw new InvalidOperationException("No LikesPersonType"));
+    byte likesTeamCode = (byte)(profile.Relations?.LikesTeamType ?? throw new InvalidOperationException("No LikesTeamType"));
+    if (!statuses.Entries.Any(e => e.Type == likesPersonCode && e.Target == humanPerson))
+    {
+        session.AddRelationship(owner, statuses, RelationshipKind.LikesPerson, humanPerson, 100, reason: 0, permanent: true);
+        statuses = session.ReadStatuses(owner);
+    }
+    if (!statuses.Entries.Any(e => e.Type == likesTeamCode && e.Target == humanClub.Address))
+    {
+        session.AddRelationship(owner, statuses, RelationshipKind.LikesTeam, humanClub.Address, 100, reason: 0, permanent: true);
+    }
+
+    foreach (var cp in clientPlayers)
+    {
+        var plan = session.PlanPlayerAgentChange(cp, target.Address);
+        session.ApplyPlayerAgentChange(plan);
+    }
+
+    var finalAgent = ReloadChecked();
+    var finalRel = session.ReadStatuses(session.Owner(finalAgent));
+    Console.WriteLine();
+    Console.WriteLine($"Verified saved agent ID {finalAgent.UniqueId}: '{finalAgent.DisplayName}' (First='{finalAgent.FirstName}', Last='{finalAgent.LastName}', Common='{finalAgent.CommonName ?? "<none>"}')");
+    Console.WriteLine($"  DOB {finalAgent.DateOfBirth:yyyy-MM-dd}, Nat {nations.GetValueOrDefault(finalAgent.NationAddress)}, BaseNat {nations.GetValueOrDefault(finalAgent.BaseNationAddress)}, Clients {finalAgent.ClientCount}");
+    Console.WriteLine($"  Pat {finalAgent.Patience}, Fee {finalAgent.FeeDemands}, Tout {finalAgent.WillingnessToTout}, Own {finalAgent.PlayerOwnership}, Pers [{string.Join(',', finalAgent.Personality)}]");
+    Console.WriteLine($"  Relationships ({finalRel.Entries.Count}): {string.Join("; ", finalRel.Entries.Select(e => $"{RelationCatalog.Find(e.Type)?.Name ?? $"0x{e.Type:X}"}->{e.TargetName ?? $"0x{e.Target:X}"}({e.Value})"))}");
+    foreach (var cp in clientPlayers)
+    {
+        ulong assigned = session.ReadPlayerAgentAddress(cp);
+        Console.WriteLine($"  Player {cp.Id} ({cp.DisplayName}) -> agent 0x{assigned:X} (match={assigned == target.Address})");
+    }
+    return 0;
+}
+
 // refset <id|name> <field> <value> [--write]
 int RefereeSetCommand(string query, string field, int value, bool write)
 {
@@ -2478,7 +3014,8 @@ int AllocCommand(int bytes)
 {
     using var session = Attach(writable: true);
     Console.WriteLine($"writable {session.CanWrite}");
-    ulong address = session.Process.Allocate(bytes);
+    var proc = session.Process ?? throw new InvalidOperationException("No writable game process");
+    ulong address = proc.Allocate(bytes);
     Console.WriteLine($"allocated {bytes} bytes at 0x{address:X}");
     return 0;
 }
@@ -2706,7 +3243,7 @@ int UnhCommand(string clubName)
         Console.WriteLine($"{withList} players with motives, {active} with active ones");
         return 0;
     }
-    var club = session.LoadClubs(players).FirstOrDefault(c => c.Name.Equals(clubName, StringComparison.OrdinalIgnoreCase));
+    var club = session.LoadClubs(players).FirstOrDefault(c => string.Equals(c.Name, clubName, StringComparison.OrdinalIgnoreCase));
     if (club?.FirstTeam is not { } team) { Console.Error.WriteLine($"no club or first team named {clubName}"); return 2; }
     foreach (var p in session.ReadSquad(team.Address))
         foreach (var m in session.ReadUnhappiness(p))
@@ -5389,9 +5926,9 @@ int DealsProbeCommand(int clubId)
     ulong list = Q(club.Address + 0x18);
     Console.WriteLine($"{club.Name}: club 0x{club.Address:X} +0x18 -> 0x{list:X}");
     if (list == 0) return 0;
+    Span<byte> b = stackalloc byte[8];
     for (int i = 0; i < 4; i++)
     {
-        Span<byte> b = stackalloc byte[8];
         if (!memory.TryRead(list + (ulong)(i * 8), b)) break;
         Console.WriteLine($"  list+0x{i * 8:X} = 0x{BitConverter.ToUInt64(b):X}");
     }
@@ -5421,6 +5958,7 @@ int MsccFindCommand(string[] rest)
     var staff = session.Staff.LoadAll();
     Console.WriteLine($"{staff.Count} staff rows; looking for mscc in 0x{lo:X}..0x{hi:X}");
     int hits = 0;
+    Span<byte> one = stackalloc byte[1];
     foreach (var s in staff)
     {
         foreach (var (label, baseAddress) in new[] { ("staff", s.StaffAddress), ("person", s.Address) })
@@ -5433,7 +5971,6 @@ int MsccFindCommand(string[] rest)
             Console.WriteLine($"  {s.DisplayName,-28} id {s.Id,-9} {label} 0x{baseAddress:X} c 0x{c:X} mscc 0x{mscc:X}");
             foreach (int offset in new[] { 4586, 4587, 4588, 4589, 4590, 4591, 4595, 4596, 4597, 4598, 4599, 4600, 4605, 4606 })
             {
-                Span<byte> one = stackalloc byte[1];
                 if (memory.TryRead(mscc + (ulong)offset, one)) Console.Write($" {one[0]}");
             }
             Console.WriteLine();
@@ -5461,9 +5998,9 @@ int MsccScanCommand(int clubId)
     {
         if (candidate < 0x10000) return;
         var bytes = new byte[offsets.Length];
+        Span<byte> one = stackalloc byte[1];
         for (int i = 0; i < offsets.Length; i++)
         {
-            Span<byte> one = stackalloc byte[1];
             if (!memory.TryRead(candidate + (ulong)offsets[i], one)) return;
             bytes[i] = one[0];
         }
@@ -5526,7 +6063,7 @@ int StaffAllowCommand(int clubId, string[] rest)
     var managers = explicitHuman != 0 ? [] : session.Staff.LoadAll().Where(x => x.JobCode == 16).ToArray();
     var near = managers.Where(x => x.Club is not null
         && (x.Club.DisplayName.Contains("Man", StringComparison.OrdinalIgnoreCase)
-            || x.Club.DisplayName.Contains(club.Name, StringComparison.OrdinalIgnoreCase))).Take(6).ToArray();
+            || (!string.IsNullOrEmpty(club.Name) && x.Club.DisplayName.Contains(club.Name, StringComparison.OrdinalIgnoreCase)))).Take(6).ToArray();
     foreach (var candidate in near)
         Console.WriteLine($"  manager candidate: {candidate.DisplayName} club '{candidate.Club?.DisplayName}' 0x{candidate.Address:X}");
     var manager = explicitHuman != 0
@@ -5541,12 +6078,14 @@ int StaffAllowCommand(int clubId, string[] rest)
         ulong mscc = c == 0 ? 0 : Q(c + 0x370);
         Console.WriteLine($"manager {manager.DisplayName} 0x{manager.Address:X}: obj 0x{obj:X} c 0x{c:X} mscc 0x{mscc:X}");
         if (mscc != 0)
+        {
+            Span<byte> one = stackalloc byte[1];
             foreach (var (role, offset) in roles)
             {
-                Span<byte> one = stackalloc byte[1];
                 if (session.Memory.TryRead(mscc + (ulong)offset, one))
                     Console.WriteLine($"  [human] {role,-28} +{offset}  {one[0]}");
             }
+        }
     }
     else Console.WriteLine("no manager staff row found for this club");
 
@@ -6225,6 +6764,132 @@ int CompSetCommand(string[] args)
     Console.WriteLine($"{after.DisplayName} id {after.Id}: reputation {after.Reputation}, subs 0x{after.SubstitutionRules:X2}, " +
         $"fg #{after.Foreground:X8} bg #{after.Background:X8} trim #{after.Trim:X8} wb #{after.WinterBallColour:X8}, " +
         $"{after.WinterBallStart?.ToString("yyyy-MM-dd") ?? "none"} .. {after.WinterBallEnd?.ToString("yyyy-MM-dd") ?? "none"}");
+    return 0;
+}
+
+// compfixturesubs <compId> [0x<value>|<byte>] [--write]
+int CompFixtureSubsCommand(string[] args)
+{
+    if (args.Length == 0)
+    {
+        Console.Error.WriteLine("usage: compfixturesubs <compId> [0x<value>|<byte>] [--write]");
+        return 2;
+    }
+    int id = int.Parse(args[0]);
+    bool write = args.Contains("--write", StringComparer.OrdinalIgnoreCase);
+    string? rawValue = args.Skip(1).FirstOrDefault(a => !a.Equals("--write", StringComparison.OrdinalIgnoreCase));
+    byte? targetValue = rawValue is null
+        ? null
+        : rawValue.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            ? Convert.ToByte(rawValue[2..], 16)
+            : byte.Parse(rawValue, CultureInfo.InvariantCulture);
+    if (write && targetValue is null)
+    {
+        Console.Error.WriteLine("usage: compfixturesubs <compId> <0xvalue|byte> --write");
+        return 2;
+    }
+
+    using var session = Attach(writable: write);
+    var competition = session.Competitions.LoadAll().SingleOrDefault(c => c.Id == id)
+        ?? throw new InvalidOperationException($"no competition with id {id}");
+    var upcoming = session.CompetitionFixtureSubstitutions.ReadUpcoming(competition);
+    Console.WriteLine($"{competition.DisplayName} (id {competition.Id}): {upcoming.Count} upcoming scheduled fixture(s)");
+    foreach (var fixture in upcoming)
+    {
+        string label = SubstitutionRules.LabelOf(fixture.CurrentRules) ?? "Unknown";
+        Console.WriteLine($"  0x{fixture.Address:X}  {fixture.Date:yyyy-MM-dd}  0x{fixture.CurrentRules:X2} ({label})");
+    }
+
+    if (targetValue is { } target)
+    {
+        string targetLabel = SubstitutionRules.LabelOf(target) ?? "Unknown";
+        int pending = upcoming.Count(f => f.CurrentRules != target);
+        if (!write)
+        {
+            Console.WriteLine($"Dry-run: would update {pending} of {upcoming.Count} upcoming fixture record(s) to 0x{target:X2} ({targetLabel})");
+            return 0;
+        }
+        int updated = session.CompetitionFixtureSubstitutions.Apply(competition, upcoming, target);
+        Console.WriteLine($"Updated {updated} upcoming fixture record(s) to 0x{target:X2} ({targetLabel})");
+    }
+    return 0;
+}
+
+// compmedals <compId> [min=<N>] [count=<N>] [--write]
+int CompMedalsCommand(string[] args)
+{
+    if (args.Length == 0)
+    {
+        Console.Error.WriteLine("usage: compmedals <compId> [min=<N>] [count=<N>] [--write]");
+        return 2;
+    }
+    int id = int.Parse(args[0], CultureInfo.InvariantCulture);
+    bool write = args.Contains("--write", StringComparer.OrdinalIgnoreCase);
+    int? targetMin = null, targetCount = null;
+    foreach (string arg in args.Skip(1))
+    {
+        if (arg.Equals("--write", StringComparison.OrdinalIgnoreCase)) continue;
+        if (arg.StartsWith("min=", StringComparison.OrdinalIgnoreCase))
+            targetMin = int.Parse(arg[4..], CultureInfo.InvariantCulture);
+        else if (arg.StartsWith("count=", StringComparison.OrdinalIgnoreCase))
+            targetCount = int.Parse(arg[6..], CultureInfo.InvariantCulture);
+        else
+        {
+            Console.Error.WriteLine($"unknown argument: {arg}");
+            return 2;
+        }
+    }
+    if (write && targetMin is null && targetCount is null)
+    {
+        Console.Error.WriteLine("usage: compmedals <compId> min=<N>|count=<N> --write");
+        return 2;
+    }
+
+    using var session = Attach(writable: write);
+    var competition = session.Competitions.LoadAll().SingleOrDefault(c => c.Id == id)
+        ?? throw new InvalidOperationException($"no competition with id {id}");
+    var medals = session.CompetitionMedals.Read(competition);
+    if (medals is null)
+    {
+        Console.WriteLine($"{competition.DisplayName} (id {competition.Id}): medal rules unavailable on this competition");
+        return 1;
+    }
+
+    static string StateOf(CompetitionRuleDictEntry entry, int effective, string absentReason) =>
+        entry.ValueNodeAddress is { } node
+            ? $"{effective} (explicit @ 0x{node:X})"
+            : $"{effective} ({absentReason}, traits=0x{entry.IntTraitsAddress:X})";
+
+    Console.WriteLine($"{competition.DisplayName} (id {competition.Id}) holder 0x{medals.Holder:X}:");
+    Console.WriteLine($"  min_games (mqgm): primary={StateOf(medals.PrimaryMinGames, medals.EffectiveMinGames, "absent->default 1")}" +
+        (medals.SecondaryMinGames is { } secMin ? $", secondary={(secMin.ValueNodeAddress is not null ? $"0x{secMin.ValueNodeAddress:X}={secMin.Value}" : "absent")}" : ""));
+    Console.WriteLine($"  num_medals (dMoN): primary={StateOf(medals.PrimaryNumMedals, medals.EffectiveNumberOfMedals, "absent->default -1")}" +
+        (medals.SecondaryNumMedals is { } secNum ? $", secondary={(secNum.ValueNodeAddress is not null ? $"0x{secNum.ValueNodeAddress:X}={secNum.Value}" : "absent")}" : ""));
+
+    if (targetMin is null && targetCount is null) return 0;
+
+    if (!write)
+    {
+        Console.WriteLine("Dry-run: " +
+            (targetMin is { } m ? $"min_games {medals.EffectiveMinGames} -> {m} ({(medals.PrimaryMinGames.ValueNodeAddress is not null ? "edit" : "insert")}); " : "") +
+            (targetCount is { } cnt ? $"num_medals {medals.EffectiveNumberOfMedals} -> {cnt} ({(medals.PrimaryNumMedals.ValueNodeAddress is not null ? "edit" : "insert")})" : ""));
+        return 0;
+    }
+
+    if (targetMin is { } minVal)
+        session.SetCompetitionMedalMinGames(medals, minVal);
+    if (targetCount is { } countVal)
+    {
+        var fresh = targetMin is not null
+            ? (session.CompetitionMedals.Read(competition) ?? throw new StaleObjectException("Medal rules became unreadable"))
+            : medals;
+        session.SetCompetitionMedalCount(fresh, countVal);
+    }
+
+    var after = session.CompetitionMedals.Read(competition);
+    Console.WriteLine(after is null
+        ? "Updated, but failed to read back."
+        : $"Updated: min_games={after.EffectiveMinGames}, num_medals={after.EffectiveNumberOfMedals}");
     return 0;
 }
 

@@ -78,4 +78,47 @@ public class StaffRelationshipTests
         Assert.True(_w.Memory.TryWrite(buffer + 0x0D, new byte[] { 81 }));
         Assert.Throws<StaleObjectException>(() => writer.AddOtherNationality(Arteta(), current, Nation, 80, Allocate));
     }
+
+    [Fact]
+    public void Human_manager_can_be_added_and_read_back_in_relationships()
+    {
+        var mgrKind = _w.Profile.Staff!.Kinds.First(k => k.Manager);
+        var rel = _w.Profile.Relations!;
+        const ulong humanPerson = 0x6007_0000, buffer1 = 0x6008_0000, buffer2 = 0x6009_0000;
+        var hp = _w.Memory.Map(humanPerson, 0x100);
+        TestWorld.Set64(hp, 0, TestWorld.ModuleBase + mgrKind.PersonVtableRva);
+        _w.Memory.MapNameEntry(humanPerson + 0x2000, humanPerson + 0x2100, "Tuan");
+        _w.Memory.MapNameEntry(humanPerson + 0x2200, humanPerson + 0x2300, "Manager");
+        TestWorld.Set64(hp, rel.PersonFirstName, humanPerson + 0x2000);
+        TestWorld.Set64(hp, rel.PersonLastName, humanPerson + 0x2200);
+
+        ulong Alloc1(int bytes) { _w.Memory.Map(buffer1, bytes); return buffer1; }
+        ulong Alloc2(int bytes) { _w.Memory.Map(buffer2, bytes); return buffer2; }
+
+        var reader = new PlayerStatusReader(_w.Memory, _w.Profile, TestWorld.ModuleBase);
+        var current = reader.Read(Arteta());
+        new RelationshipWriter(_w.Memory, _w.Profile, TestWorld.ModuleBase)
+            .Add(Arteta(), current, RelationshipKind.LikesPerson, humanPerson, 95, reason: 0, permanent: true, Alloc1);
+
+        var afterAdd = reader.Read(Arteta());
+        Assert.Contains(afterAdd.Entries, e => e.Target == humanPerson && e.TargetName == "Tuan Manager" && e.Value == 95);
+        Assert.Contains(afterAdd.Relationships, r => r.Name == "Tuan Manager" && r.Value == 95);
+
+        // Also test RelationshipWriter.AddEntry for a second disliked Human Manager person target.
+        const ulong humanPerson2 = 0x600A_0000;
+        var hp2 = _w.Memory.Map(humanPerson2, 0x100);
+        TestWorld.Set64(hp2, 0, TestWorld.ModuleBase + mgrKind.PersonVtableRva);
+        _w.Memory.MapNameEntry(humanPerson2 + 0x2000, humanPerson2 + 0x2100, "Rival");
+        _w.Memory.MapNameEntry(humanPerson2 + 0x2200, humanPerson2 + 0x2300, "Boss");
+        TestWorld.Set64(hp2, rel.PersonFirstName, humanPerson2 + 0x2000);
+        TestWorld.Set64(hp2, rel.PersonLastName, humanPerson2 + 0x2200);
+
+        var entryType = RelationCatalog.All.First(t => t.Code == rel.DislikesPersonType);
+        new RelationshipWriter(_w.Memory, _w.Profile, TestWorld.ModuleBase)
+            .AddEntry(Arteta(), afterAdd, new RelationDraft(entryType, humanPerson2, 0, 80, 0x4F), Alloc2);
+
+        var final = reader.Read(Arteta());
+        Assert.Contains(final.Entries, e => e.Target == humanPerson2 && e.TargetName == "Rival Boss");
+        Assert.Contains(final.Relationships, r => r.Name == "Rival Boss");
+    }
 }

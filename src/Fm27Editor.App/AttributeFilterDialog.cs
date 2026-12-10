@@ -7,6 +7,7 @@ using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Fm27Editor.Core.Agents;
 using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.Nations;
 using Fm27Editor.Core.Players;
@@ -52,11 +53,13 @@ public sealed class AttributeFilterDialog : Window
     readonly Button coachScopeButton = MakeScopeButton("Coach");
     readonly Button clubScopeButton = MakeScopeButton("Club");
     readonly Button nationScopeButton = MakeScopeButton("Nation");
+    readonly Button agentScopeButton = MakeScopeButton("Agent");
     readonly ContentControl scopeContent = new();
     int scopeIndex;
     readonly ContentControl coachHost = new();
     readonly ContentControl clubHost = new();
     readonly ContentControl nationHost = new();
+    readonly ContentControl agentHost = new();
     readonly Func<IReadOnlyList<StaffRecord>>? staffSource;
     readonly Func<IReadOnlyList<ClubEntry>>? clubSource;
     readonly Func<StaffRecord, IReadOnlyList<RelationEntry>>? staffRelations;
@@ -66,18 +69,22 @@ public sealed class AttributeFilterDialog : Window
     readonly NationLinks? nationLinks;
     readonly NationAgreements? nationAgreements;
     readonly NationSearchCriteria? initialNationCriteria;
+    readonly Func<IReadOnlyList<AgentRecord>>? agentSource;
+    readonly Func<AgentRecord, IReadOnlyList<RelationEntry>>? agentRelations;
     public NationSearchCriteria? ResultNationCriteria { get; private set; }
     readonly DateOnly today;
     readonly string initialScope;
     StaffFilterPanel? coachPanel;
     ClubFilterPanel? clubPanel;
     NationFilterPanel? nationPanel;
+    AgentFilterPanel? agentPanel;
     public string SelectedScope { get; private set; } = "Player";
     public int ScopeTotalCount { get; private set; }
     public string? ScopeFilterNote { get; private set; }
     public IReadOnlyList<StaffRecord> MatchedStaff { get; private set; } = [];
     public IReadOnlyList<ClubEntry> MatchedClubs { get; private set; } = [];
     public IReadOnlyList<NationRecord> MatchedNations { get; private set; } = [];
+    public IReadOnlyList<AgentRecord> MatchedAgents { get; private set; } = [];
 
     readonly Dictionary<PlayerAttribute, (int Min, int Max)> staged = [];
     readonly HashSet<PlayerPosition> stagedPositions = [];
@@ -380,7 +387,9 @@ public sealed class AttributeFilterDialog : Window
         NationFieldAccess? nationAccess = null,
         NationLinks? nationLinks = null,
         NationAgreements? nationAgreements = null,
-        NationSearchCriteria? initialNationCriteria = null)
+        NationSearchCriteria? initialNationCriteria = null,
+        Func<IReadOnlyList<AgentRecord>>? agentSource = null,
+        Func<AgentRecord, IReadOnlyList<RelationEntry>>? agentRelations = null)
     {
         Title = Loc.S("Advanced Search");
         this.initialScope = initialScope;
@@ -393,6 +402,8 @@ public sealed class AttributeFilterDialog : Window
         this.nationLinks = nationLinks;
         this.nationAgreements = nationAgreements;
         this.initialNationCriteria = initialNationCriteria;
+        this.agentSource = agentSource;
+        this.agentRelations = agentRelations;
         this.today = today ?? DateOnly.FromDateTime(DateTime.Today);
         Width = 1080;
         Height = 760;
@@ -562,18 +573,19 @@ public sealed class AttributeFilterDialog : Window
             Orientation = Orientation.Horizontal,
             Spacing = 2,
             Margin = new Thickness(0, 4, 0, 0),
-            Children = { playerScopeButton, coachScopeButton, clubScopeButton, nationScopeButton },
+            Children = { playerScopeButton, coachScopeButton, clubScopeButton, nationScopeButton, agentScopeButton },
         };
         playerScopeButton.Click += (_, _) => SelectScope(0);
         coachScopeButton.Click += (_, _) => SelectScope(1);
         clubScopeButton.Click += (_, _) => SelectScope(2);
         nationScopeButton.Click += (_, _) => SelectScope(3);
+        agentScopeButton.Click += (_, _) => SelectScope(4);
         DockPanel.SetDock(scopeStrip, Dock.Top);
         root.Children.Add(scopeStrip);
         root.Children.Add(scopeContent);
 
         Content = root;
-        SelectScope(initialScope switch { "Coach" => 1, "Club" => 2, "Nation" => 3, _ => 0 });
+        SelectScope(initialScope switch { "Coach" => 1, "Club" => 2, "Nation" => 3, "Agent" => 4, _ => 0 });
 
         foreach (var tb in new[] { nameQueryBox, minAgeBox, maxAgeBox, minCaBox, maxCaBox, minPaBox, maxPaBox })
             tb.TextChanged += (_, _) => { if (!updatingControls) UpdateSummary(); };
@@ -603,8 +615,8 @@ public sealed class AttributeFilterDialog : Window
     void SelectScope(int index)
     {
         scopeIndex = index;
-        SelectedScope = index switch { 1 => "Coach", 2 => "Club", 3 => "Nation", _ => "Player" };
-        foreach (var (button, i) in new[] { playerScopeButton, coachScopeButton, clubScopeButton, nationScopeButton }.Select((b, i) => (b, i)))
+        SelectedScope = index switch { 1 => "Coach", 2 => "Club", 3 => "Nation", 4 => "Agent", _ => "Player" };
+        foreach (var (button, i) in new[] { playerScopeButton, coachScopeButton, clubScopeButton, nationScopeButton, agentScopeButton }.Select((b, i) => (b, i)))
         {
             bool active = i == index;
             button.Foreground = Brush(active ? "#F8FAFC" : "#94A3B8");
@@ -613,7 +625,7 @@ public sealed class AttributeFilterDialog : Window
             button.BorderBrush = active ? UiKit.Accent : Brushes.Transparent;
         }
         EnsureScopePanels();
-        scopeContent.Content = index switch { 1 => coachHost, 2 => clubHost, 3 => nationHost, _ => playerRoot };
+        scopeContent.Content = index switch { 1 => coachHost, 2 => clubHost, 3 => nationHost, 4 => agentHost, _ => playerRoot };
         UpdateScopeSummary();
     }
 
@@ -659,11 +671,30 @@ public sealed class AttributeFilterDialog : Window
             nationPanel.Changed += (_, _) => UpdateScopeSummary();
             nationHost.Content = nationPanel;
         }
+        if (scopeIndex == 4 && agentPanel is null)
+        {
+            if (agentSource is null)
+            {
+                agentHost.Content = new TextBlock
+                {
+                    Text = Loc.S("Connect to the game to search agents."),
+                    Foreground = Brush("#94A3B8"),
+                    Margin = new Thickness(14),
+                };
+                return;
+            }
+            var nationNames = new Dictionary<ulong, string>();
+            foreach (var nation in nationSource?.Invoke() ?? nationsCatalogue)
+                nationNames.TryAdd(nation.Address, nation.DisplayName);
+            agentPanel = new AgentFilterPanel(agentSource.Invoke(), nationNames, today, agentRelations);
+            agentPanel.Changed += (_, _) => UpdateScopeSummary();
+            agentHost.Content = agentPanel;
+        }
     }
 
     void UpdateScopeSummary()
     {
-        if (scopeIndex is < 0 or > 3) return;
+        if (scopeIndex is < 0 or > 4) return;
         if (SelectedScope == "Player")
         {
             UpdateSummary();
@@ -674,7 +705,8 @@ public sealed class AttributeFilterDialog : Window
         {
             "Coach" => coachPanel?.SummaryStatus() ?? Loc.S("No filters set"),
             "Club" => clubPanel?.SummaryStatus() ?? Loc.S("No filters set"),
-            _ => nationPanel?.SummaryStatus() ?? Loc.S("No filters set"),
+            "Nation" => nationPanel?.SummaryStatus() ?? Loc.S("No filters set"),
+            _ => agentPanel?.SummaryStatus() ?? Loc.S("No filters set"),
         };
     }
     Control BuildPresetBar()
@@ -1758,6 +1790,7 @@ public sealed class AttributeFilterDialog : Window
             if (SelectedScope == "Coach") { coachPanel?.Clear(); UpdateScopeSummary(); return; }
             if (SelectedScope == "Club") { clubPanel?.Clear(); UpdateScopeSummary(); return; }
             if (SelectedScope == "Nation") { nationPanel?.Clear(); UpdateScopeSummary(); return; }
+            if (SelectedScope == "Agent") { agentPanel?.Clear(); UpdateScopeSummary(); return; }
             updatingControls = true;
             genderCombo.SelectedIndex = 0;
             RefreshDialogLeagues(null, null);
@@ -1845,6 +1878,18 @@ public sealed class AttributeFilterDialog : Window
                 MatchedNations = matched;
                 ResultNationCriteria = nationPanel.Criteria();
                 ScopeTotalCount = nationPanel.TotalCount;
+                ScopeFilterNote = null;
+                Saved = true;
+                Close();
+                return;
+            }
+            if (SelectedScope == "Agent")
+            {
+                if (agentPanel?.Criteria() is null) { summaryText.Text = Loc.S("Invalid range"); return; }
+                var matched = agentPanel.Matched();
+                if (matched.Count == 0) { summaryText.Text = Loc.S("No agents match the filter."); return; }
+                MatchedAgents = matched;
+                ScopeTotalCount = agentPanel.TotalCount;
                 ScopeFilterNote = null;
                 Saved = true;
                 Close();

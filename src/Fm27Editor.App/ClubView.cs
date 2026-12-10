@@ -339,25 +339,34 @@ public sealed partial class MainWindow : IClubPanels
         }
     }
 
+    bool checkSelectedClubRunning;
+
     async Task CheckSelectedClubAsync()
     {
-        if (!clubsActive || selectedClub is not { } club || busy || backend.State.Status != ConnectionStatus.Connected)
+        if (checkSelectedClubRunning || !clubsActive || selectedClub is not { } club || busy || backend.SaveChanged || backend.State.Status != ConnectionStatus.Connected)
             return;
+        checkSelectedClubRunning = true;
         try
         {
             ulong addr = club.Address;
-            bool ok = await Task.Run(() => IsClubObjectValid(addr));
-            if (!ok && clubsActive && selectedClub?.Address == addr)
+            var (ok, saveLoaded) = await Task.Run(() =>
+            {
+                bool valid = IsClubObjectValid(addr);
+                return (valid, valid || SaveIsLoaded());
+            });
+            if (!ok && saveLoaded && clubsActive && !busy && !backend.SaveChanged && selectedClub?.Address == addr)
             {
                 clubDrafts.Clear();
                 status.Text = Loc.S("Club no longer available; reloading");
                 await LoadClubsScreenAsync(forceReloadPlayers: true);
             }
         }
+        catch (Exception ex) when (ex is Fm27Editor.Core.Memory.MemoryAccessException or InvalidOperationException) { }
         catch (Exception ex)
         {
             status.Text = ClubUserMessage(ex);
         }
+        finally { checkSelectedClubRunning = false; }
     }
 
     bool IsClubObjectValid(ulong clubAddress)
@@ -1052,7 +1061,7 @@ public sealed partial class MainWindow : IClubPanels
 
     Control BuildClubTeamSelector(ClubEntry club, IReadOnlyList<TeamEntry> orderedTeams, ulong teamAddr)
     {
-        var teamOptions = orderedTeams.Select((t, i) => new TeamOption(t, i)).ToArray();
+        var teamOptions = orderedTeams.Select((t, i) => new TeamOption(t, i, ClubCatalog.TeamLabel(orderedTeams, i))).ToArray();
         var selectedOpt = teamOptions.FirstOrDefault(o => o.Team.Address == teamAddr) ?? teamOptions[0];
         var teamCombo = new ComboBox
         {
@@ -2871,7 +2880,6 @@ public sealed partial class MainWindow : IClubPanels
         bool money = field.Kind == ClubDisplayKind.Money;
         decimal moneyRate = money ? Fm27Editor.Core.Settings.CurrencySetting.RatePerGbp : 1m;
         decimal Show(long pounds) => Math.Round(pounds * moneyRate, 0, MidpointRounding.AwayFromZero);
-        long Hide(decimal display) => (long)Math.Round(display / moneyRate, 0, MidpointRounding.AwayFromZero);
 
         // -1 is the game's "not set" (4,955 of 5,251 clubs have no Social Media Followers); an empty box says so, a number would lie.
         bool notSet = currentVal == -1 && field.Min >= -1;

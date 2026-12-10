@@ -385,6 +385,12 @@ public sealed class GameSession : IDisposable
     public NationalCallUpReader CallUps => _callUps ??= new(_memory, Profile, Game.ModuleBase);
     public NationalCallUpWriter CallUpWriter => new(_memory, Profile, Game.ModuleBase);
 
+    public void CallUpToNationalTeam(PlayerRecord player, NationalTeamSquad squad) =>
+        CallUpWriter.CallUp(player, squad, AllocateGameBlock);
+
+    public void RemoveNationalCallUp(PlayerRecord player, NationalCallUp callUp) =>
+        CallUpWriter.Remove(player, callUp);
+
     /// <summary>The full contract editor on a future transfer's contract (FMRTE's Future Contract tab).</summary>
     public ContractWriter FutureContract(ulong contract) => new(_memory, Profile, Game.ModuleBase, contract);
 
@@ -404,6 +410,8 @@ public sealed class GameSession : IDisposable
     /// <summary>The person object a relationship to <paramref name="player"/> points at.</summary>
     public ulong PersonOf(PlayerRecord player) =>
         Profile.PlayerField(player, (Profile.Relations?.PlayerPerson ?? throw new InvalidOperationException("Profile has no relation offsets")));
+
+    public ulong PersonOf(Staff.StaffRecord staff) => Owner(staff).Address;
 
     /// <summary>The player's bans / unavailability records, read only.</summary>
     public IReadOnlyList<PlayerBan> ReadBans(PlayerRecord player) => new BanReader(_memory, Profile, Game.ModuleBase).Read(player);
@@ -449,6 +457,12 @@ public sealed class GameSession : IDisposable
     public Nations.NationTeamReader NationTeams => new(_memory, Profile, Game.ModuleBase);
     public Awards.AwardWriter AwardWriter => new(_memory, Profile, Game.ModuleBase);
     public Competitions.CompetitionWriter CompetitionWriter => new(_memory, Profile, Game.ModuleBase);
+    public Competitions.CompetitionFixtureSubstitutionAccess CompetitionFixtureSubstitutions => new(_memory, Profile, Game.ModuleBase);
+    public Competitions.CompetitionMedalsAccess CompetitionMedals => new(_memory, Profile, Game.ModuleBase);
+    public void SetCompetitionMedalMinGames(Competitions.CompetitionMedals snapshot, int value) =>
+        CompetitionMedals.SetMinGames(snapshot, value, AllocateGameBlock);
+    public void SetCompetitionMedalCount(Competitions.CompetitionMedals snapshot, int value) =>
+        CompetitionMedals.SetNumberOfMedals(snapshot, value, AllocateGameBlock);
     public Competitions.CompetitionPrizeMoneyAccess CompetitionPrizeMoney => new(_memory, Profile, Game.ModuleBase);
     public void SetCompetitionClassificationEnabled(Competitions.CompetitionClassificationPrizes snapshot, bool enabled) =>
         CompetitionPrizeMoney.SetClassificationEnabled(snapshot, enabled, AllocateGameBlock);
@@ -678,6 +692,36 @@ public sealed class GameSession : IDisposable
     public IReadOnlyList<Officials.RefereeRecord> ReadReferees() => Referees.ReadAll();
     public void SetReferee(Officials.RefereeRecord referee, Officials.RefereeField field, int value) =>
         new Officials.RefereeWriter(_memory, ModuleBase, Profile.Officials).Set(referee, field, value);
+    /// <summary>Agents from the game-wide agents array (found through the clubs anchor).</summary>
+    public Agents.AgentDirectory Agents => new(_memory, ModuleBase, Game.ModuleEnd - ModuleBase, Profile.Agents, Profile.GlobalArrays);
+    public IReadOnlyList<Agents.AgentRecord> ReadAgents(IEnumerable<PlayerRecord>? players = null) =>
+        Agents.ReadAll(players ?? Players.LoadAll(), Profile);
+    public void SetAgent(Agents.AgentRecord agent, Agents.AgentField field, int value) =>
+        new Agents.AgentWriter(_memory, ModuleBase, Profile.Agents).Set(agent, field, value);
+    public void SetAgentDateOfBirth(Agents.AgentRecord agent, DateOnly date) =>
+        new Agents.AgentWriter(_memory, ModuleBase, Profile.Agents).SetDateOfBirth(agent, date);
+    public void SetAgentNationality(Agents.AgentRecord agent, ulong nationAddress) =>
+        new Agents.AgentWriter(_memory, ModuleBase, Profile.Agents).SetNationality(agent, nationAddress,
+            Profile.Nation?.VtableRva ?? throw new InvalidOperationException("No nation vtable"));
+    public void SetAgentBaseNation(Agents.AgentRecord agent, ulong nationAddress) =>
+        new Agents.AgentWriter(_memory, ModuleBase, Profile.Agents).SetBaseNation(agent, nationAddress,
+            Profile.Nation?.VtableRva ?? throw new InvalidOperationException("No nation vtable"));
+    public void SetAgentNameEntry(Agents.AgentRecord agent, Agents.AgentNameSlot slot, ulong nameEntryAddress) =>
+        new Agents.AgentWriter(_memory, ModuleBase, Profile.Agents).SetNameEntry(agent, slot, nameEntryAddress);
+    public void RenameUnsharedNameEntry(ulong entryAddress, string expectedCurrentText, string newText) =>
+        new Agents.AgentWriter(_memory, ModuleBase, Profile.Agents).RenameUnsharedEntry(entryAddress, expectedCurrentText, newText);
+    public IReadOnlyList<Agents.AgentNameEntry> CollectAgentNameEntries(
+        Agents.AgentNameSlot slot,
+        IEnumerable<PlayerRecord>? players = null,
+        IEnumerable<Staff.StaffRecord>? staff = null,
+        IEnumerable<Agents.AgentRecord>? agents = null) =>
+        Agents.CollectNameEntries(slot, players, staff, agents, Profile);
+    public PersonOwner Owner(Agents.AgentRecord agent) => new(agent.Address, Profile.Fields.FirstName - Agents.FirstNameOffset, [agent.VtableRva], "agent");
+    public ulong ReadPlayerAgentAddress(PlayerRecord player) => Agents.ReadPlayerAgentAddress(player, Profile);
+    public Agents.PlayerAgentService.ChangePlan PlanPlayerAgentChange(PlayerRecord player, ulong newAgentAddress) =>
+        new Agents.PlayerAgentService(_memory, Profile, ModuleBase, Game.ModuleEnd - ModuleBase).Plan(player, newAgentAddress);
+    public void ApplyPlayerAgentChange(Agents.PlayerAgentService.ChangePlan plan) =>
+        new Agents.PlayerAgentService(_memory, Profile, ModuleBase, Game.ModuleEnd - ModuleBase).Apply(plan, AllocateGameBlock);
     /// <summary>Term editing and recall for a player who is out on loan.</summary>
     public Players.LoanEditor Loans => new(_memory, Profile, Game.ModuleBase);
     public Players.ActiveLoan? ReadLoan(Players.PlayerRecord player) => Loans.Read(player);
@@ -692,6 +736,15 @@ public sealed class GameSession : IDisposable
     public Players.LoanCreatePlan PlanLoanCreate(Players.PlayerRecord player, ulong borrowingTeam, Players.LoanOffer offer, IEnumerable<Players.PlayerRecord> players) =>
         LoanCreation.Plan(player, borrowingTeam, offer, players);
     public void ApplyLoanCreate(Players.LoanCreatePlan plan) => LoanCreation.Apply(plan, AllocateGameBlock);
+    public Players.LoanBuyOptionService LoanBuyOptions => new(_memory, Profile, Game.ModuleBase);
+    public bool CanExerciseLoanBuyOption => CanCreateFutureTransfer && Profile.Club?.Finance is not null;
+    public Players.LoanBuyOptionPlan PlanLoanBuyOption(Players.PlayerRecord player, IReadOnlyList<Clubs.ClubEntry> clubs, int? fee = null) =>
+        LoanBuyOptions.Plan(player, clubs, fee);
+    public void ApplyLoanBuyOption(Players.LoanBuyOptionPlan plan) =>
+        LoanBuyOptions.Apply(plan, ReadGameDate() ?? throw new InvalidOperationException("The in-game date could not be read"), AllocateGameBlock);
+    public FutureTransferCreator.Plan PlanScheduledLoanBuyOption(PlayerRecord player, ulong buyingTeam, int fee, DateOnly date, TransferTerms? terms = null) =>
+        new FutureTransferCreator(_memory, Profile, Game.ModuleBase).Prepare(player, buyingTeam, fee,
+            ReadGameDate() ?? throw new InvalidOperationException("The in-game date could not be read"), date, terms, keepActiveLoanForBorrower: true);
 
     /// <summary>Swaps two players between their clubs for no fee; both legs are applied with fresh reads in between.</summary>
     public Transfer.SwapResult SwapPlayers(Players.PlayerRecord first, Players.PlayerRecord second) =>
@@ -775,7 +828,7 @@ public sealed class GameSession : IDisposable
             { accessError = ex; continue; }
             try
             {
-                bool store = game.ExePath is not null && game.ExePath.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase);
+                bool store = GameProcess.IsGamePassInstall(game.ExePath);
                 foreach (var profile in all.OrderBy(p => PreferredRank(p, store)))
                     if (ProfileMatches(memory, game.ModuleBase, game.ModuleSize, profile))
                     {

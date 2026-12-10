@@ -1102,7 +1102,7 @@
     "fixtures": {
       "vtable": "0x4A3E908", "nameVtable": "0x48AEC68",
       "home": "0x8", "away": "0x10", "name": "0x20",
-      "competition": "0x18", "season": "0x30", "date": "0x4C"
+      "competition": "0x18", "season": "0x30", "date": "0x4C", "substitutionRules": "0x3E"
     },
     "clubSwap": {
       "teamStadium": "0x78", "fixtureStadium": "0x28",

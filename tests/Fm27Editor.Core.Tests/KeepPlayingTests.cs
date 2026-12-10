@@ -158,4 +158,19 @@ public class KeepPlayingTests
         Assert.True(reader.ReadAll().ContainsKey(1759u));
         Assert.Equal(0, macMemory.Read(Ronaldo + (ulong)traitsOffset, 1)[0]);
     }
+
+    [Fact]
+    public void ReadForPerson_finds_entry_or_returns_null_when_missing_or_blanked()
+    {
+        var reader = new PlannedRetirements(memory, profile, Module);
+        Assert.Equal(new DateOnly(2027, 6, 30), reader.ReadForPerson(1759u)?.Date);
+        Assert.Equal(new DateOnly(2027, 7, 1), reader.ReadForPerson(20965u)?.Date);
+        // Entry1 has person id 0x040E (1038) in index, but Entry1 bytes start with 1038; blanking it in place returns null.
+        Assert.Null(reader.ReadForPerson(999999u));
+        Assert.Null(reader.ReadForPerson(0u));
+        Assert.Null(reader.ReadForPerson(PlannedRetirements.Blank));
+
+        Assert.True(memory.TryWrite(Entry2, BitConverter.GetBytes(PlannedRetirements.Blank)));
+        Assert.Null(reader.ReadForPerson(1759u));
+    }
 }

@@ -291,6 +291,8 @@ public static partial class Loc
         m["Loan Manager"] = "Giám đốc cho mượn";
         m["Technical Director"] = "Giám đốc kỹ thuật";
         m["Under 18s Technical Director"] = "Giám đốc kỹ thuật U18";
+        m["Goalkeeping Coach"] = "HLV thủ môn";
+        m["Data Analyst"] = "Chuyên viên phân tích dữ liệu";
         m["Caretaker Manager"] = "HLV trưởng tạm quyền";
         m["International"] = "Quốc tế";
         m["Continent"] = "Châu lục";

@@ -282,7 +282,14 @@ public sealed class PlayersModule : IEditorModule
         string trimmed = query.Trim();
         return ContainsText(p.DisplayName, trimmed)
             || ContainsText(p.FullName ?? "", trimmed)
-            || (trimmed.Length > 0 && p.Id?.ToString(CultureInfo.InvariantCulture).Contains(trimmed, StringComparison.Ordinal) == true);
+            || (trimmed.Length > 0 && HasAsciiDigit(trimmed) && p.Id?.ToString(CultureInfo.InvariantCulture).Contains(trimmed, StringComparison.Ordinal) == true);
+    }
+
+    internal static bool HasAsciiDigit(string text)
+    {
+        foreach (char c in text)
+            if ((uint)(c - '0') <= 9) return true;
+        return false;
     }
 
     /// <summary>
@@ -305,11 +312,19 @@ public sealed class PlayersModule : IEditorModule
 
     public bool MatchesFilter(PlayerRecord p, PlayerFilter filter)
     {
+        if (!string.IsNullOrWhiteSpace(filter.NameQuery) && !Matches(p, filter.NameQuery.Trim()))
+            return false;
+        RoleDefinition? resolvedRole = !string.IsNullOrWhiteSpace(filter.RoleCode)
+            ? RoleScores.All.FirstOrDefault(r => string.Equals(r.Code, filter.RoleCode, StringComparison.OrdinalIgnoreCase))
+            : null;
+        return MatchesFilterWithoutName(p, filter, resolvedRole);
+    }
+
+    internal bool MatchesFilterWithoutName(PlayerRecord p, PlayerFilter filter, RoleDefinition? resolvedRole)
+    {
         if (filter.Gender is { } gender && p.Gender != gender)
             return false;
         if (filter.ExcludeWomenClubs && p.Club?.Gender == Fm27Editor.Core.Offsets.Gender.Women)
-            return false;
-        if (!string.IsNullOrWhiteSpace(filter.NameQuery) && !Matches(p, filter.NameQuery.Trim()))
             return false;
         if (!string.IsNullOrWhiteSpace(filter.Club))
         {
@@ -377,8 +392,7 @@ public sealed class PlayersModule : IEditorModule
         if (filter.MinRoleScore is { } requested && (!double.IsFinite(requested) || requested is < 0 or > 100)) return false;
         if (!string.IsNullOrWhiteSpace(filter.RoleCode))
         {
-            var role = RoleScores.All.FirstOrDefault(r => string.Equals(r.Code, filter.RoleCode, StringComparison.OrdinalIgnoreCase));
-            if (role is null || filter.MinRoleScore is { } minScore && (!double.IsFinite(minScore) || minScore is < 0 or > 100 || RoleScores.Evaluate(role, p) < minScore))
+            if (resolvedRole is null || filter.MinRoleScore is { } minScore && (!double.IsFinite(minScore) || minScore is < 0 or > 100 || RoleScores.Evaluate(resolvedRole, p) < minScore))
                 return false;
         }
         else if (filter.MinRoleScore is { } bestMin && (!double.IsFinite(bestMin) || bestMin is < 0 or > 100 || ScoutingMetrics.BestRole(p).Score < bestMin))
@@ -475,18 +489,20 @@ public sealed class PlayersModule : IEditorModule
         !string.IsNullOrEmpty(haystack) && Compare.IndexOf(haystack, needle, IgnoreCaseAndAccents) >= 0;
 }
 
-/// <summary>Keeps the sort order while filters change; replacing the source or sort invalidates it.</summary>
+/// <summary>Keeps the sort order and folded names while filters change; replacing the source or sort invalidates it.</summary>
 public sealed class PlayerSearchIndex
 {
     readonly object gate = new();
     IReadOnlyList<object>? source;
     PlayerSortSpec? sort;
     IReadOnlyList<PlayerRecord> ordered = [];
+    string[] foldedNames = [];
+    string[] foldedFullNames = [];
 
     /// <summary>Releases the previous save, including when reconnecting does not produce a new source.</summary>
     internal void Clear()
     {
-        lock (gate) { source = null; sort = null; ordered = []; }
+        lock (gate) { source = null; sort = null; ordered = []; foldedNames = []; foldedFullNames = []; }
     }
 
     public IReadOnlyList<PlayerRecord> Filter(IReadOnlyList<object> rows, PlayersModule module, PlayerFilter filter, PlayerSortSpec order, CancellationToken cancellationToken = default)
@@ -498,15 +514,57 @@ public sealed class PlayerSearchIndex
             {
                 var sorted = module.FilterAndSort(rows.OfType<PlayerRecord>(), new PlayerFilter(), order);
                 cancellationToken.ThrowIfCancellationRequested();
+                var names = new string[sorted.Count];
+                var fullNames = new string[sorted.Count];
+                if (sorted.Count > 2000)
+                {
+                    Parallel.For(0, sorted.Count, i =>
+                    {
+                        var player = sorted[i];
+                        string disp = MainWindow.Fold(player.DisplayName);
+                        names[i] = disp;
+                        fullNames[i] = player.FullName is { Length: > 0 } full
+                            ? (string.Equals(full, player.DisplayName, StringComparison.Ordinal) ? disp : MainWindow.Fold(full))
+                            : "";
+                    });
+                }
+                else
+                {
+                    for (int i = 0; i < sorted.Count; i++)
+                    {
+                        var player = sorted[i];
+                        string disp = MainWindow.Fold(player.DisplayName);
+                        names[i] = disp;
+                        fullNames[i] = player.FullName is { Length: > 0 } full
+                            ? (string.Equals(full, player.DisplayName, StringComparison.Ordinal) ? disp : MainWindow.Fold(full))
+                            : "";
+                    }
+                }
                 ordered = sorted;
+                foldedNames = names;
+                foldedFullNames = fullNames;
                 source = rows;
                 sort = order;
             }
+            string trimmedQuery = filter.NameQuery?.Trim() ?? "";
+            string foldedQuery = trimmedQuery.Length > 0 ? MainWindow.Fold(trimmedQuery) : "";
+            bool hasDigit = trimmedQuery.Length > 0 && PlayersModule.HasAsciiDigit(trimmedQuery);
+            RoleDefinition? resolvedRole = !string.IsNullOrWhiteSpace(filter.RoleCode)
+                ? RoleScores.All.FirstOrDefault(r => string.Equals(r.Code, filter.RoleCode, StringComparison.OrdinalIgnoreCase))
+                : null;
+
             var result = new List<PlayerRecord>();
-            foreach (var player in ordered)
+            for (int i = 0; i < ordered.Count; i++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (module.MatchesFilter(player, filter)) result.Add(player);
+                if ((i & 4095) == 0) cancellationToken.ThrowIfCancellationRequested();
+                var player = ordered[i];
+                if (foldedQuery.Length > 0
+                    && !foldedNames[i].Contains(foldedQuery, StringComparison.Ordinal)
+                    && !foldedFullNames[i].Contains(foldedQuery, StringComparison.Ordinal)
+                    && !(hasDigit && player.Id?.ToString(CultureInfo.InvariantCulture).Contains(trimmedQuery, StringComparison.Ordinal) == true))
+                    continue;
+                if (module.MatchesFilterWithoutName(player, filter, resolvedRole))
+                    result.Add(player);
             }
             return result;
         }

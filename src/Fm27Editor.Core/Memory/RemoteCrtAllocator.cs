@@ -14,13 +14,23 @@ public static class RemoteCrtAllocator
     const uint WaitSuccess = 0;
     const int PageSize = 4096, ResultOffset = 256, MaxAllocation = 16 * 1024 * 1024;
 
-    public static ulong Allocate(WindowsProcessMemory memory, int bytes)
-    {
-        if (!OperatingSystem.IsWindows() || IntPtr.Size != 8) throw new PlatformNotSupportedException("Requires 64-bit Windows");
-        if (!memory.CanWrite) throw new InvalidOperationException("The process was opened read-only");
-        if (bytes is < 1 or > MaxAllocation) throw new ArgumentOutOfRangeException(nameof(bytes));
+    static readonly Lock CallocCacheLock = new();
+    static (int ProcessId, long StartTimeTicks, ulong CallocAddress)? cachedCalloc;
 
-        using var target = Process.GetProcessById(memory.ProcessId);
+    static ulong ResolveCalloc(int processId)
+    {
+        using var target = Process.GetProcessById(processId);
+        long startTicks = 0;
+        try { startTicks = target.StartTime.ToUniversalTime().Ticks; }
+        catch { /* fall back without caching if start time cannot be queried */ }
+
+        if (startTicks != 0)
+        {
+            lock (CallocCacheLock)
+                if (cachedCalloc is { } hit && hit.ProcessId == processId && hit.StartTimeTicks == startTicks)
+                    return hit.CallocAddress;
+        }
+
         using var current = Process.GetCurrentProcess();
         var remoteCrt = target.Modules.Cast<ProcessModule>().Single(m => m.ModuleName.Equals("ucrtbase.dll", StringComparison.OrdinalIgnoreCase));
         var localCrt = current.Modules.Cast<ProcessModule>().Single(m => m.ModuleName.Equals("ucrtbase.dll", StringComparison.OrdinalIgnoreCase));
@@ -36,6 +46,22 @@ public static class RemoteCrtAllocator
             calloc = checked((ulong)(remoteCrt.BaseAddress.ToInt64() + rva));
         }
         finally { NativeLibrary.Free(localLibrary); }
+
+        if (startTicks != 0)
+        {
+            lock (CallocCacheLock)
+                cachedCalloc = (processId, startTicks, calloc);
+        }
+        return calloc;
+    }
+
+    public static ulong Allocate(WindowsProcessMemory memory, int bytes)
+    {
+        if (!OperatingSystem.IsWindows() || IntPtr.Size != 8) throw new PlatformNotSupportedException("Requires 64-bit Windows");
+        if (!memory.CanWrite) throw new InvalidOperationException("The process was opened read-only");
+        if (bytes is < 1 or > MaxAllocation) throw new ArgumentOutOfRangeException(nameof(bytes));
+
+        ulong calloc = ResolveCalloc(memory.ProcessId);
 
         nint process = OpenProcess(Access, false, memory.ProcessId);
         if (process == 0) throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not open the target for allocation");
@@ -61,6 +87,11 @@ public static class RemoteCrtAllocator
             var check = memory.Read(allocated, Math.Min(bytes, 16));
             if (check.Any(b => b != 0)) throw new MemoryAccessException("The target allocation was not zero-initialized");
             return allocated;
+        }
+        catch
+        {
+            lock (CallocCacheLock) cachedCalloc = null;
+            throw;
         }
         finally
         {

@@ -15,6 +15,7 @@ public sealed class FutureTransferVectorSnapshot
 
     public int Count => items.Length / itemSize;
     public byte[] Items => (byte[])items.Clone();
+    internal bool IsFull => header != 0 && (end == 0 || capacity - end < (ulong)itemSize);
 
     public IReadOnlyList<PlannedWrite> Guards => header == 0 ? [] : items.Length == 0
         ? [new(header, (byte[])headerBytes.Clone(), [], "vector header")]

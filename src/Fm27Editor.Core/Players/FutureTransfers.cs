@@ -157,6 +157,8 @@ public sealed class FutureTransferReader(IProcessMemory memory, OffsetProfile pr
 /// </summary>
 public sealed class FutureTransferWriter(IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
 {
+    internal ulong ModuleBase => moduleBase;
+
     public void SetContract(OfferContract contract, OfferContractFields f)
     {
         var o = profile.FutureTransfers ?? throw new InvalidOperationException("Profile has no future transfer offsets");

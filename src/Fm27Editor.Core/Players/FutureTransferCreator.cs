@@ -8,7 +8,7 @@ namespace Fm27Editor.Core.Players;
 public sealed class FutureTransferCreator(IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
 {
     const int ContractBytes = 200;
-    const int MaxOffers = 100_000, MaxPlayerOffers = 100;
+    const int MaxOffers = 500_000, MaxPlayerOffers = 100;
 
     public sealed record Plan(PlayerRecord Player, ulong Buyer, ulong Seller, int Fee, DateOnly Today, DateOnly Date,
         ulong Root, int Id, int Serial, byte[] Contract, FutureTransferVectorSnapshot Terms, FutureTransferVectorSnapshot ExtraTerms,
@@ -23,7 +23,8 @@ public sealed class FutureTransferCreator(IProcessMemory memory, OffsetProfile p
     /// <param name="freeAgentWage">Weekly wage of the new contract, required for a free agent (no contract to copy). FMRTE fills in a
     /// wage it works out itself (Coutinho 192,963, Benzema 196,892; not read from the game and not the squad mean or median), so
     /// the editor asks for it instead of guessing.</param>
-    public Plan Prepare(PlayerRecord player, ulong buyer, int fee, DateOnly today, DateOnly date, TransferTerms? offerTerms = null, int? freeAgentWage = null)
+    public Plan Prepare(PlayerRecord player, ulong buyer, int fee, DateOnly today, DateOnly date,
+        TransferTerms? offerTerms = null, int? freeAgentWage = null, bool keepActiveLoanForBorrower = false)
     {
         // Every address comes from the profile, so the same code runs on Game Pass and Steam; the guards below refuse any object that is not the expected kind.
         if (fee < 0 || date <= today) throw new ArgumentException("A future date and non-negative fee are required");
@@ -65,11 +66,26 @@ public sealed class FutureTransferCreator(IProcessMemory memory, OffsetProfile p
         if (fo.CurrentLoanHolder is { } loan && Pointer(owner.At(loan), "loan holder") != 0)
         {
             if (contract == 0) throw new StaleObjectException("The loaned player has no parent contract");
-            var safety = LoanTransferSafety.Capture(memory, profile, moduleBase, player, contract, seller, buyer);
-            recall = new LoanEditor(memory, profile, moduleBase).PlanRecall(player);
-            if (recall.ParentTeam != safety.ParentTeam || recall.BorrowingTeam != safety.BorrowingTeam || recall.NeedsAllocation)
-                throw new StaleObjectException("The loan squads changed while planning");
-            guards.AddRange(safety.Guards);
+            if (keepActiveLoanForBorrower)
+            {
+                ulong holderAddr = BitConverter.ToUInt64(guards[^1].Expected);
+                ulong loanContractAddr = Pointer(holderAddr, "loan contract pointer");
+                if (loanContractAddr == 0 || Pointer(loanContractAddr, "loan contract vtable") != moduleBase + fo.LoanContractVtable)
+                    throw new StaleObjectException("The current loan could not be verified");
+                ulong playingTeam = Pointer(owner.At(to.PlayerTeam), "playing team");
+                ulong borrowerClub = Pointer(playingTeam + (ulong)co.TeamClub, "borrowing club");
+                ulong buyerClub = Pointer(buyer + (ulong)co.TeamClub, "buying club");
+                if (borrowerClub == 0 || buyerClub == 0 || borrowerClub != buyerClub)
+                    throw new InvalidOperationException("Scheduled loan buy-option transfers must target the borrowing club");
+            }
+            else
+            {
+                var safety = LoanTransferSafety.Capture(memory, profile, moduleBase, player, contract, seller, buyer);
+                recall = new LoanEditor(memory, profile, moduleBase).PlanRecall(player);
+                if (recall.ParentTeam != safety.ParentTeam || recall.BorrowingTeam != safety.BorrowingTeam || recall.NeedsAllocation)
+                    throw new StaleObjectException("The loan squads changed while planning");
+                guards.AddRange(safety.Guards);
+            }
         }
         ulong root = Pointer(moduleBase + po.ListRootRva, "offer root");
         if (root == 0) throw new StaleObjectException("Offer root missing");
@@ -82,11 +98,18 @@ public sealed class FutureTransferCreator(IProcessMemory memory, OffsetProfile p
         var dates = FutureTransferVectorSnapshot.Capture(memory, root + (ulong)fo.DateVector, 8, MaxOffers);
         int id = offers.Count;
         var rawOffers = offers.Items;
-        for (int i = 0; i < rawOffers.Length; i += 8)
+        using (var bulk = new BulkReadScope(memory))
         {
-            ulong address = BitConverter.ToUInt64(rawOffers, i);
-            if (address != 0 && BitConverter.ToInt32(Guard(address + (ulong)po.Id, 4, "existing offer ID")) == id)
-                throw new StaleObjectException("Next offer ID is already in use");
+            for (int i = 0; i < rawOffers.Length; i += 8)
+            {
+                ulong address = BitConverter.ToUInt64(rawOffers, i);
+                if (address == 0) continue;
+                var existing = bulk.Memory.Read(address + (ulong)po.Id, 4);
+                if (BitConverter.ToInt32(existing) == id)
+                    throw new StaleObjectException("Next offer ID is already in use");
+                if (offers.Count <= 256)
+                    guards.Add(new(address + (ulong)po.Id, existing, [], "existing offer ID"));
+            }
         }
         ulong ids = Pointer(owner.At(po.PlayerIds), "player offers holder");
         ulong links = Pointer(owner.At(fo.PlayerOffers), "player contracts holder");

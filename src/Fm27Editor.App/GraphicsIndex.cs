@@ -108,6 +108,42 @@ public sealed class GraphicsIndex
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
 
+        if (hashes.Count == 0)
+        {
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(root, "*.*", options))
+                {
+                    var ext = Path.GetExtension(file);
+                    if (!ext.Equals(".png", StringComparison.OrdinalIgnoreCase) &&
+                        !ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) &&
+                        !ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var stem = Path.GetFileNameWithoutExtension(file);
+                    if (stem.StartsWith("r-", StringComparison.OrdinalIgnoreCase)) stem = stem[2..];
+                    if (!int.TryParse(stem, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int id) || id <= 0)
+                        continue;
+                    var full = Path.GetFullPath(file);
+                    if (!full.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    var relative = Path.GetRelativePath(root, full);
+                    string dirHint = Path.GetDirectoryName(relative) ?? "";
+                    string key = dirHint.Contains("comp", StringComparison.OrdinalIgnoreCase) || dirHint.Contains("league", StringComparison.OrdinalIgnoreCase)
+                        ? $"graphics/pictures/comp/{id}/logo"
+                        : dirHint.Contains("nation", StringComparison.OrdinalIgnoreCase) || dirHint.Contains("flag", StringComparison.OrdinalIgnoreCase)
+                            ? $"graphics/pictures/nation/{id}/logo"
+                            : dirHint.Contains("logo", StringComparison.OrdinalIgnoreCase) || dirHint.Contains("club", StringComparison.OrdinalIgnoreCase) || dirHint.Contains("crest", StringComparison.OrdinalIgnoreCase)
+                                ? $"graphics/pictures/club/{id}/logo"
+                                : $"graphics/pictures/person/{id}/portrait";
+                    var bytes = Encoding.UTF8.GetBytes(relative);
+                    hashes.Add(Hash(key));
+                    starts.Add((int)pool.Length);
+                    lengths.Add(bytes.Length);
+                    pool.Write(bytes);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
         int n = hashes.Count;
         var keyArray = hashes.ToArray();
         var order = new int[n];

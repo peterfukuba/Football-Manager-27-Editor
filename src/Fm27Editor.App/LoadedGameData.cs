@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Fm27Editor.Core.Agents;
 using Fm27Editor.Core.Awards;
 using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.Competitions;
@@ -29,6 +30,7 @@ internal sealed class LoadedGameData(GameSession session)
     public IReadOnlyList<StadiumRecord> Stadiums { get; private set; } = [];
     public IReadOnlyList<AwardRecord> Awards { get; private set; } = [];
     public IReadOnlyList<RefereeRecord> Referees { get; private set; } = [];
+    public IReadOnlyList<AgentRecord> Agents { get; private set; } = [];
     public IReadOnlyList<CityRecord> Cities { get; private set; } = [];
     public IReadOnlyDictionary<CityLink, IReadOnlyList<CityLinkTarget>> CityLinkCatalogues { get; private set; } = new Dictionary<CityLink, IReadOnlyList<CityLinkTarget>>();
     public IReadOnlyList<AgreementTargetOption> AgreementOrganisations { get; private set; } = [];
@@ -84,7 +86,7 @@ internal sealed class LoadedGameData(GameSession session)
             if (!ownedRegions) missing.Add(regionVtable);
             if (needsClauseScan) missing.AddRange(clauseVtables);
             FlightRecorder.Current?.Log("load", $"owned indexes: fallback; deals {ownedDeals is null}; regions {!ownedRegions}; clauses {needsClauseScan}");
-            return HeapVtableScanner.Scan(session.Memory, missing.ToArray());
+            return HeapVtableScanner.ScanReadable(session.Memory, missing.ToArray());
         });
         // Concurrent memory providers (Windows) overlap heap discovery with catalogue reads. Serial providers (macOS IPC)
         // run discovery after catalogues so small reads never contend on the socket lock.
@@ -111,6 +113,8 @@ internal sealed class LoadedGameData(GameSession session)
                         RegenIds.Current = RegenIds.FirstCreatedId(data.Players.Where(p => p.Id is not null).Select(p => p.Id!.Value));
                         metricsTask = Task.Run(() => report.Run("scouting metrics", "Reading scouting metrics…", () => ScoutingMetrics.Warm(data.Players)));
                         data.Clubs = report.Read("clubs", "Reading clubs…", () => session.LoadClubs(data.Players));
+                        if (AgentDirectory.Supported(session.Profile.Agents))
+                            data.Agents = report.Read("agents", "Reading agents…", () => session.ReadAgents(data.Players));
                     }),
                     Task.Run(() =>
                     {
@@ -183,6 +187,8 @@ internal sealed class LoadedGameData(GameSession session)
                     data.Awards = report.Read("awards", "Reading awards…", () => session.Awards.LoadAll());
                 if (Fm27Editor.Core.Officials.RefereeDirectory.Supported(session.Profile.Officials))
                     data.Referees = report.Read("referees", "Reading referees…", () => session.ReadReferees());
+                if (AgentDirectory.Supported(session.Profile.Agents))
+                    data.Agents = report.Read("agents", "Reading agents…", () => session.ReadAgents(data.Players));
                 data.Cities = report.Read("cities", "Reading cities…", () => session.Cities.LoadAll());
                 if (session.Profile.Cities?.Links is not null)
                 {

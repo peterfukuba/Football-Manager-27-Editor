@@ -43,4 +43,33 @@ public class StaffNavigationTests
         Assert.Empty(StaffFilter.Apply(rows, "2020287", "Man City", null));
         Assert.Empty(StaffFilter.Apply(rows, "2020287", "Man Utd", "Manager"));
     }
+
+    [Fact]
+    public void Filter_matches_best_role_for_unemployed_staff()
+    {
+        var kind = new StaffKind(0, 0, 0, 0, false);
+        byte[] RolesWith(params (StaffRole Role, byte Value)[] values)
+        {
+            var arr = new byte[Enum.GetValues<StaffRole>().Length];
+            Array.Fill(arr, (byte)1);
+            foreach (var (r, v) in values) arr[(int)r] = v;
+            return arr;
+        }
+        StaffRecord Person(ulong addr, int id, short? job, byte[] roles) => new()
+        {
+            Address = addr, StaffAddress = addr + 1, Id = id, JobCode = job, Roles = roles,
+            Attributes = [], Personality = [], Kind = kind,
+        };
+
+        var unemployedScout = new StaffRow(
+            Person(0x1000, 10, null, RolesWith((StaffRole.Scout, 20))),
+            "Free Agent Scout", "", "", "England", 42, 130, 150);
+        var employedCoach = new StaffRow(
+            Person(0x2000, 11, 2, RolesWith((StaffRole.Coach, 19))),
+            "Club Coach", "Coach", "Arsenal", "Spain", 39, 145, 160);
+        StaffRow[] rows = [unemployedScout, employedCoach];
+
+        Assert.Equal([unemployedScout], StaffFilter.Apply(rows, "", null, null, gender: null, excludeWomenClubs: false, bestRole: StaffRole.Scout));
+        Assert.Equal([employedCoach], StaffFilter.Apply(rows, "", null, null, gender: null, excludeWomenClubs: false, bestRole: StaffRole.Coach));
+    }
 }

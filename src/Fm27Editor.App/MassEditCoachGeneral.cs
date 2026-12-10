@@ -91,8 +91,8 @@ internal sealed partial class MassEditWindow
             () => box.SelectedIndex = 0);
         if (nationsLoading || nationChoices.Count > 0 || backend.State.Status != ConnectionStatus.Connected) { Fill(); return; }
         nationsLoading = true;
-        _ = Task.Run(() => backend.Session.Nations.LoadAll().Where(n => n.Id is > 0 && n.Name.Length > 0)
-                .OrderBy(n => n.DisplayName, StringComparer.OrdinalIgnoreCase).Select(n => (n.Id!.Value, n.Address, n.Name)).ToList())
+        _ = Task.Run(() => backend.Session.Nations.LoadAll().Where(n => n.Id is > 0 && !string.IsNullOrEmpty(n.Name))
+                .OrderBy(n => n.DisplayName, StringComparer.OrdinalIgnoreCase).Select(n => (n.Id!.Value, n.Address, n.Name!)).ToList())
             .ContinueWith(t => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 nationsLoading = false;
@@ -132,8 +132,8 @@ internal sealed partial class MassEditWindow
         pick.Click += async (_, _) =>
         {
             if (nationChoices.Count == 0 && backend.State.Status == ConnectionStatus.Connected)
-                nationChoices = await Task.Run(() => backend.Session.Nations.LoadAll().Where(n => n.Id is > 0 && n.Name.Length > 0)
-                    .OrderBy(n => n.DisplayName, StringComparer.OrdinalIgnoreCase).Select(n => (n.Id!.Value, n.Address, n.Name)).ToList());
+                nationChoices = await Task.Run(() => backend.Session.Nations.LoadAll().Where(n => n.Id is > 0 && !string.IsNullOrEmpty(n.Name))
+                    .OrderBy(n => n.DisplayName, StringComparer.OrdinalIgnoreCase).Select(n => (n.Id!.Value, n.Address, n.Name!)).ToList());
             var options = nationChoices.Select(n => (n.Name, new NationPick(n.Id, n.Name))).ToList();
             options.Insert(0, (Loc.S("Unset"), new NationPick(0, Loc.S("Unset"))));
             var chosen = await PickerDialog.Show<NationPick>(this, Loc.S("Choose nationality"), q => options.Where(o => PickerSearch.Hit(q, o.Item2.Name)).ToList());

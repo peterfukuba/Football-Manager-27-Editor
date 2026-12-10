@@ -57,6 +57,7 @@ public sealed class CompleteLoadTests
         public void OpenCity(ulong address) { }
         public void OpenStadium(ulong address) { }
         public void OpenStaff(StaffRecord staff) { }
+        public void OpenAgent(ulong address) { }
         public Window Window => throw new NotSupportedException();
         public Control BuildStaffTable(IReadOnlyList<StaffListRow> rows, IStaffContractScope scope, Action refresh) => new Control();
         public Control BuildKits(ulong owner, IReadOnlyList<ClubKitItem> items, Action changed) => new Control();

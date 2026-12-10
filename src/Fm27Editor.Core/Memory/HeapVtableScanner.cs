@@ -15,6 +15,10 @@ public static class HeapVtableScanner
         ScanCore(memory, vtables, tolerateUnreadable: false, CancellationToken.None);
 
     /// <summary>Discovers candidates in a live heap where regions can disappear while being read.</summary>
+    public static IReadOnlyList<HeapVtableMatch> ScanReadable(IProcessMemory memory, ulong[] vtables, CancellationToken ct = default) =>
+        ScanCore(memory, vtables, tolerateUnreadable: true, ct);
+
+    /// <summary>Discovers candidates in a live heap where regions can disappear while being read.</summary>
     internal static IReadOnlyList<HeapVtableMatch> ScanReadable(IProcessMemory memory, ulong vtable, CancellationToken ct) =>
         ScanCore(memory, [vtable], tolerateUnreadable: true, ct);
 

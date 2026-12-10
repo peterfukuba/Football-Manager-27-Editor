@@ -204,7 +204,8 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
     /// source holds at most one copy and every copy holds the runtime value (EPL: three copies; some nations keep two).
     /// </summary>
     CompetitionSquadRules? ReadRuntimeRule(CompetitionRecord competition, int ruleCode, CompetitionOffsets c,
-        CompetitionSquadRulesRuntimeOffsets o, Action<string>? trace, IReadOnlyList<CompetitionRecord>? peers)
+        CompetitionSquadRulesRuntimeOffsets o, Action<string>? trace, IReadOnlyList<CompetitionRecord>? peers,
+        IReadOnlyList<int>? precomputedShared = null)
     {
         CompetitionSquadRules? Fail(string reason) { trace?.Invoke(reason); return null; }
         try
@@ -216,7 +217,7 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
             ulong primaryValue = primary[0] + 0x18;
             int amount = r.I(primaryValue);
             bool? isMinimum = r.Minimum(primary[0]);
-            var shared = RuntimeSharedGroup(peers, competition, o, g.Common, g.Index).OrderBy(id => id).ToList();
+            var shared = precomputedShared ?? RuntimeSharedGroup(peers, competition, o, g.Common, g.Index).OrderBy(id => id).ToList();
             var readOnly = new CompetitionSquadRules(competition, amount, [], new Dictionary<(ulong, int), byte[]>(), isMinimum: isMinimum);
             if (!o.HasSerialized || profile.Nation is not { ContainerVtable: { } containerVtable } nation) return readOnly;
 
@@ -261,25 +262,52 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
         { return Fail($"exception: {ex.Message}"); }
     }
 
-    HashSet<int> RuntimeSharedGroup(IReadOnlyList<CompetitionRecord>? peers, CompetitionRecord self,
-        CompetitionSquadRulesRuntimeOffsets o, ulong common, int index)
+    HashSet<int> SharedGroupPeers(IReadOnlyList<CompetitionRecord>? peers, CompetitionRecord self,
+        int holderOffset, uint holderVtableRva, int commonOffset, int indexOffset, ulong common, int index, bool signedIndex)
     {
         var result = new HashSet<int>();
-        if (peers is null) return result;
+        if (peers is null || common == 0) return result;
+        int peerSpan = holderOffset + 8;
+        int holderSpan = Math.Max(8, Math.Max(commonOffset + 8, indexOffset + 1));
+        ulong expectedVtable = moduleBase + holderVtableRva;
+        using var reads = new BulkReadScope(memory);
+        var peerAddrs = new List<ulong>(peers.Count);
+        foreach (var peer in peers)
+            if (peer.Address != self.Address && peer.Address != 0) peerAddrs.Add(peer.Address);
+        if (peerAddrs.Count == 0) return result;
+        reads.Prefetch(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(peerAddrs), peerSpan);
+
+        var candidateHolders = new List<(int PeerId, ulong Holder)>();
+        var uniqueHolders = new HashSet<ulong>();
+        Span<byte> buf8 = stackalloc byte[8];
         foreach (var peer in peers)
         {
-            if (peer.Address == self.Address) continue;
-            try
-            {
-                ulong holder = memory.ReadUInt64(peer.Address + (ulong)o.Holder);
-                if (holder == 0 || memory.ReadUInt64(holder) != moduleBase + o.HolderVtableRva) continue;
-                if (memory.ReadUInt64(holder + (ulong)o.HolderCommon) != common) continue;
-                if (unchecked((sbyte)memory.Read(holder + (ulong)o.HolderIndex, 1)[0]) == index) result.Add(peer.Id);
-            }
-            catch (MemoryAccessException) { }
+            if (peer.Address == self.Address || peer.Address == 0) continue;
+            if (!reads.Memory.TryRead(peer.Address + (ulong)holderOffset, buf8)) continue;
+            ulong holder = BitConverter.ToUInt64(buf8);
+            if (holder == 0) continue;
+            candidateHolders.Add((peer.Id, holder));
+            uniqueHolders.Add(holder);
+        }
+        if (uniqueHolders.Count == 0) return result;
+        var holderAddrs = uniqueHolders.ToArray();
+        reads.Prefetch(holderAddrs, holderSpan);
+
+        byte[] one = new byte[1];
+        foreach (var (peerId, holder) in candidateHolders)
+        {
+            if (!reads.Memory.TryRead(holder, buf8) || BitConverter.ToUInt64(buf8) != expectedVtable) continue;
+            if (!reads.Memory.TryRead(holder + (ulong)commonOffset, buf8) || BitConverter.ToUInt64(buf8) != common) continue;
+            if (!reads.Memory.TryRead(holder + (ulong)indexOffset, one)) continue;
+            int peerIndex = signedIndex ? unchecked((sbyte)one[0]) : one[0];
+            if (peerIndex == index) result.Add(peerId);
         }
         return result;
     }
+
+    HashSet<int> RuntimeSharedGroup(IReadOnlyList<CompetitionRecord>? peers, CompetitionRecord self,
+        CompetitionSquadRulesRuntimeOffsets o, ulong common, int index) =>
+        SharedGroupPeers(peers, self, o.Holder, o.HolderVtableRva, o.HolderCommon, o.HolderIndex, common, index, signedIndex: true);
 
     CompetitionSquadRules? ReadFallbackMaximum(CompetitionRecord competition)
     {
@@ -342,24 +370,10 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
     /// resolves through its holder to a shared common object and one group index, so equal (common, index) means the
     /// same group, the same rule record and therefore the same value address. Verified on the three UEFA competitions,
     /// which share Maximum squad size 26 although each has its own holder (5/11/2026).</summary>
-    HashSet<int> SharedGroup(IReadOnlyList<CompetitionRecord>? peers, CompetitionRecord self, ulong common, byte index)
-    {
-        var result = new HashSet<int>();
-        if (peers is null || common == 0 || profile.Competition?.PrizeMoney is not { } prize) return result;
-        foreach (var peer in peers)
-        {
-            if (peer.Address == self.Address) continue;
-            try
-            {
-                ulong holder = memory.ReadUInt64(peer.Address + 0xB0);
-                if (holder == 0 || memory.ReadUInt64(holder) != moduleBase + prize.HolderVtableRva) continue;
-                if (memory.ReadUInt64(holder + 0x370) != common) continue;
-                if (memory.Read(holder + 0x31, 1)[0] == index) result.Add(peer.Id);
-            }
-            catch (MemoryAccessException) { }
-        }
-        return result;
-    }
+    HashSet<int> SharedGroup(IReadOnlyList<CompetitionRecord>? peers, CompetitionRecord self, ulong common, byte index) =>
+        profile.Competition?.PrizeMoney is { } prize
+            ? SharedGroupPeers(peers, self, 0xB0, prize.HolderVtableRva, 0x370, 0x31, common, index, signedIndex: false)
+            : [];
 
     public CompetitionSquadRules? ReadHomegrownClub(CompetitionRecord competition, IReadOnlyList<CompetitionRecord>? peers = null) => competition.Id switch
     {
@@ -367,15 +381,58 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
         _ => null,
     };
 
+    /// <summary>Reads a batch of rule codes for one competition, scanning <paramref name="peers"/> at most once.</summary>
+    public IReadOnlyDictionary<int, CompetitionSquadRules> ReadRules(CompetitionRecord competition, IReadOnlyList<int> ruleCodes,
+        IReadOnlyList<CompetitionRecord>? peers = null)
+    {
+        var result = new Dictionary<int, CompetitionSquadRules>();
+        if (ruleCodes.Count == 0) return result;
+        IReadOnlyList<int>? precomputedShared = ResolveSharedCompetitionIds(competition, peers);
+        foreach (int code in ruleCodes.Distinct())
+        {
+            if (ReadRuleCore(competition, code, null, peers, precomputedShared) is { } snap)
+                result[code] = snap;
+        }
+        return result;
+    }
+
+    internal IReadOnlyList<int>? ResolveSharedCompetitionIds(CompetitionRecord competition, IReadOnlyList<CompetitionRecord>? peers)
+    {
+        if (peers is null) return [];
+        try
+        {
+            var r = new Reader(memory);
+            if (profile.Competition?.SquadRulesRuntime is { } runtime)
+                return RuntimeGroup(r, competition, profile.Competition, runtime) is { } g
+                    ? RuntimeSharedGroup(peers, competition, runtime, g.Common, g.Index).OrderBy(id => id).ToList()
+                    : null;
+            if (profile.Competition?.PrizeMoney is not { } prize || profile.Competition.Id is not { } idOffset ||
+                profile.Competition.SquadRulesContainerVtableRva is null) return [];
+            if (r.Q(competition.Address) != moduleBase + profile.Competition.VtableRva ||
+                r.I(competition.Address + (ulong)idOffset) != competition.Id) return null;
+            ulong holder = r.Q(competition.Address + 0xB0);
+            if (holder == 0 || r.Q(holder) != moduleBase + prize.HolderVtableRva) return null;
+            byte index = r.B(holder + 0x31);
+            ulong common = r.Q(holder + 0x370);
+            return SharedGroup(peers, competition, common, index).OrderBy(id => id).ToList();
+        }
+        catch (Exception ex) when (ex is MemoryAccessException or InvalidOperationException or OverflowException or ArgumentException)
+        { return null; }
+    }
+
     /// <param name="peers">Optional full competition list. When given, competitions that resolve to the same
     /// rules common object are reported in <see cref="CompetitionSquadRules.AlsoAppliesTo"/>; FMRTE shows the
     /// three UEFA competitions through this shared object even though each has its own holder.</param>
     public CompetitionSquadRules? ReadRule(CompetitionRecord competition, int ruleCode, Action<string>? trace = null,
-        IReadOnlyList<CompetitionRecord>? peers = null)
+        IReadOnlyList<CompetitionRecord>? peers = null) =>
+        ReadRuleCore(competition, ruleCode, trace, peers, null);
+
+    CompetitionSquadRules? ReadRuleCore(CompetitionRecord competition, int ruleCode, Action<string>? trace,
+        IReadOnlyList<CompetitionRecord>? peers, IReadOnlyList<int>? precomputedShared)
     {
         CompetitionSquadRules? Fail(string reason) { trace?.Invoke(reason); return null; }
         if (profile.Competition?.SquadRulesRuntime is { } runtime)
-            return ReadRuntimeRule(competition, ruleCode, profile.Competition, runtime, trace, peers);
+            return ReadRuntimeRule(competition, ruleCode, profile.Competition, runtime, trace, peers, precomputedShared);
         if (profile.Competition?.PrizeMoney is not { } prize || profile.Competition.Id is not { } idOffset ||
             profile.Competition.SquadRulesContainerVtableRva is not { } containerVtable || profile.Nation is not { } nation) return Fail("profile lacks rules offsets");
         try
@@ -402,7 +459,7 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
             int amount = r.I(primaryValue);
             bool? isMinimum = r.Minimum(primary[0]);
             trace?.Invoke($"primary value 0x{primaryValue:X} = {amount}");
-            var sharedCommons = SharedGroup(peers, competition, common, index);
+            var sharedCommons = precomputedShared ?? SharedGroup(peers, competition, common, index).OrderBy(id => id).ToList();
             trace?.Invoke($"peer competitions sharing this group: {sharedCommons.Count}");
             ulong detail = r.Q(competition.Address + 0x60);
             if (detail == 0)
@@ -410,7 +467,7 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
                 // Competition has no nation/rules object (e.g. UEFA Champions League): FMRTE wrote exactly one
                 // copy of Maximum squad size here (0x2722FCEB928, 25 -> 26, measured 5/11/2026 with a Frida hook).
                 trace?.Invoke("no nation/rules object: single-copy rule");
-                return new(competition, amount, [primaryValue], r.Reads, [4], sharedCommons.OrderBy(id => id).ToList(), isMinimum);
+                return new(competition, amount, [primaryValue], r.Reads, [4], sharedCommons, isMinimum);
             }
             if (r.Q(detail) != moduleBase + nation.VtableRva) return Fail($"detail 0x{detail:X} is not the nation/rules object");
             ulong root = r.Q(detail + 0x108);
@@ -449,23 +506,26 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
                 }
                 trace?.Invoke($"source {s}: {count} copies of code 0x{ruleCode:X}");
 
-                // FMRTE's "Also Applies To": other entries of the same list whose value object is one we are about to write.
-                var ours = new HashSet<ulong>(matches) { primaryValue };
-                for (int j = 0; j < items.Length; j++)
+                if (matches.Count > 0)
                 {
-                    if (j == index) continue;
-                    var other = r.Node(items[j]);
-                    int? otherId = null;
-                    if (other.TryGetValue("pmoc", out ulong otherComp) &&
-                        r.Node(otherComp).TryGetValue("pmoc", out ulong otherValue)) otherId = r.I(otherValue + 8);
-                    if (!other.TryGetValue("rsqs", out ulong otherRules)) continue;
-                    foreach (ulong rule in r.Pointers(r.Q(otherRules + 8)))
+                    // FMRTE's "Also Applies To": other entries of the same list whose value object is one we are about to write.
+                    var ours = new HashSet<ulong>(matches) { primaryValue };
+                    for (int j = 0; j < items.Length; j++)
                     {
-                        var fields = r.Node(rule);
-                        if (!fields.TryGetValue("epyt", out ulong type) || !fields.TryGetValue("ulav", out ulong value)) continue;
-                        if (r.I(type + 8) != ruleCode) continue;
-                        if (!ours.Contains(value + 8)) continue;
-                        if (otherId is { } id && id != competition.Id) sharing.Add(id);
+                        if (j == index) continue;
+                        var other = r.Node(items[j]);
+                        int? otherId = null;
+                        if (other.TryGetValue("pmoc", out ulong otherComp) &&
+                            r.Node(otherComp).TryGetValue("pmoc", out ulong otherValue)) otherId = r.I(otherValue + 8);
+                        if (!other.TryGetValue("rsqs", out ulong otherRules)) continue;
+                        foreach (ulong rule in r.Pointers(r.Q(otherRules + 8)))
+                        {
+                            var fields = r.Node(rule);
+                            if (!fields.TryGetValue("epyt", out ulong type) || !fields.TryGetValue("ulav", out ulong value)) continue;
+                            if (r.I(type + 8) != ruleCode) continue;
+                            if (!ours.Contains(value + 8)) continue;
+                            if (otherId is { } id && id != competition.Id) sharing.Add(id);
+                        }
                     }
                 }
             }
@@ -475,7 +535,7 @@ public sealed class CompetitionSquadRulesAccess(IProcessMemory memory, OffsetPro
             // The rules containers hold one copy for competitions the game builds itself (MLS: four shared
             // competitions, no rsqs records). FMRTE writes that copy alone, so accept a single validated value.
             if (addresses.Length == 1)
-                return new(competition, amount, [primaryValue], r.Reads, [4], sharedCommons.OrderBy(id => id).ToList(), isMinimum);
+                return new(competition, amount, [primaryValue], r.Reads, [4], sharedCommons, isMinimum);
             if (addresses.Length != 3 || addresses.Distinct().Count() != 3 || addresses.Any(a => r.I(a) != amount)) return Fail("copy set is not exactly three equal values");
             return new(competition, amount, addresses, r.Reads, alsoAppliesTo: sharing.Union(sharedCommons).OrderBy(id => id).ToList(), isMinimum: isMinimum);
         }

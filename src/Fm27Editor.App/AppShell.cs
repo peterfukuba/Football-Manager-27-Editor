@@ -356,7 +356,7 @@ public sealed partial class MainWindow
             BorderThickness = new Thickness(1),
         };
         Loc.BindTip(github, "Open the project repository");
-        github.Click += (_, _) => OpenUrl("https://github.com/Jackhamerp24/Football-Manager-27-Editor");
+        github.Click += (_, _) => OpenUrl("https://github.com/peterfukuba/Football-Manager-27-Editor");
         var loadGame = Loc.BindContent(new Button
         {
             FontSize = 13.5,
@@ -721,9 +721,17 @@ public sealed partial class MainWindow
 
     async void CloseKindTab(KindTab tab)
     {
-        if (!await ConfirmCloseAsync(null, tab)) return;
-        kindTabs.Remove(tab);
-        RemoveEntityButton(tab.Button);
+        try
+        {
+            if (!await ConfirmCloseAsync(null, tab)) return;
+            kindTabs.Remove(tab);
+            RemoveEntityButton(tab.Button);
+        }
+        catch (Exception ex)
+        {
+            FlightRecorder.Current?.Log("error", "close kind tab: " + ex);
+            status.Text = UserMessage.For(ex);
+        }
     }
 
     static void SetEntityTitle(Border button, string title, bool dirty = false)
@@ -927,9 +935,17 @@ public sealed partial class MainWindow
 
     async void ClosePlayerTab(PlayerTab tab)
     {
-        if (!await ConfirmCloseAsync(tab, null)) return;
-        playerTabs.Remove(tab);
-        RemoveEntityButton(tab.Button);
+        try
+        {
+            if (!await ConfirmCloseAsync(tab, null)) return;
+            playerTabs.Remove(tab);
+            RemoveEntityButton(tab.Button);
+        }
+        catch (Exception ex)
+        {
+            FlightRecorder.Current?.Log("error", "close player tab: " + ex);
+            status.Text = UserMessage.For(ex);
+        }
     }
 
     /// <summary>Ctrl+W: closes the entity tab that is showing, whichever section of it is open.</summary>
@@ -1091,21 +1107,23 @@ public sealed partial class MainWindow
 
     async void RunUnifiedSearch()
     {
-        string raw = (unifiedSearch.Text ?? "").Trim();
-        string query = FoldText(raw);
-        if (query.Length == 0)
+        try
         {
-            lastUnifiedResults.Clear();
-            unifiedList.Children.Clear();
-            unifiedResultsLabel.Text = Loc.S("Results");
-            unifiedCountBadge.IsVisible = false;
-            return;
-        }
-        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        bool numericQuery = int.TryParse(raw, NumberStyles.Integer, Inv, out int idQuery);
-        int version = ++unifiedSearchVersion;
-        await EnsureUnifiedCacheAsync();
-        if (version != unifiedSearchVersion || !searchOverlay.IsVisible) return;
+            string raw = (unifiedSearch.Text ?? "").Trim();
+            string query = FoldText(raw);
+            if (query.Length == 0)
+            {
+                lastUnifiedResults.Clear();
+                unifiedList.Children.Clear();
+                unifiedResultsLabel.Text = Loc.S("Results");
+                unifiedCountBadge.IsVisible = false;
+                return;
+            }
+            var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            bool numericQuery = int.TryParse(raw, NumberStyles.Integer, Inv, out int idQuery);
+            int version = ++unifiedSearchVersion;
+            await EnsureUnifiedCacheAsync();
+            if (version != unifiedSearchVersion || !searchOverlay.IsVisible) return;
 
         // Scoring every list (players, staff, 58k cities, 29k stadiums...) runs in the background; only the
         // newest keystroke's results are shown.
@@ -1301,11 +1319,17 @@ public sealed partial class MainWindow
         if (results.Count > MaxTotalResults) results.RemoveRange(MaxTotalResults, results.Count - MaxTotalResults);
         return results;
         });
-        if (version != unifiedSearchVersion || !searchOverlay.IsVisible) return;
+            if (version != unifiedSearchVersion || !searchOverlay.IsVisible) return;
 
-        lastUnifiedResults = results;
-        RenderCurrentUnifiedResults();
-        searchOverlay.IsVisible = true;
+            lastUnifiedResults = results;
+            RenderCurrentUnifiedResults();
+            searchOverlay.IsVisible = true;
+        }
+        catch (Exception ex)
+        {
+            FlightRecorder.Current?.Log("error", "unified search: " + ex);
+            status.Text = UserMessage.For(ex);
+        }
     }
 
     void RenderCurrentUnifiedResults()

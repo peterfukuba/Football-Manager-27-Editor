@@ -14,6 +14,20 @@ namespace Fm27Editor.App;
 public sealed record StaffRow(StaffRecord Staff, string Name, string Job, string Club, string Nation, int? Age, int CA, int PA)
 {
     public string JobDisplay => Loc.S(Job);
+    public string BestRoleDisplay
+    {
+        get
+        {
+            var lang = Fm27Editor.Core.Settings.LanguageSetting.Current;
+            if (bestRoleLang != lang || bestRoleCache is null)
+            {
+                bestRoleCache = StaffBestRole.Format(Staff, Loc.S);
+                bestRoleLang = lang;
+            }
+            return bestRoleCache;
+        }
+    }
+    internal int BestRoleMask { get; } = StaffBestRole.ComputeBestMask(Staff).Mask;
     public string SearchName
     {
         get
@@ -22,7 +36,8 @@ public sealed record StaffRow(StaffRecord Staff, string Name, string Job, string
             return searchName!;
         }
     }
-    string? searchNameSource = Name, searchName = MainWindow.Fold(Name);
+    string? searchNameSource = Name, searchName = MainWindow.Fold(Name), bestRoleCache;
+    Fm27Editor.Core.Settings.AppLanguage? bestRoleLang;
 }
 
 /// <summary>The panels of a staff member's tabs that still live in the window (contract box, career plans, relationships, languages, knowledge, formations, tendencies, move).</summary>
@@ -70,8 +85,12 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
     readonly ComboBox genderFilter = new() { ItemsSource = new[] { "Men", "Women", "All" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch, MaxDropDownHeight = 260 };
     readonly ComboBox clubFilter = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly ComboBox jobFilter = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    readonly ComboBox bestRoleFilter = new() { HorizontalAlignment = HorizontalAlignment.Stretch, MaxDropDownHeight = 280 };
     bool updatingFilters;
     string sectionKey = "Information";
+
+    sealed record BestRoleChoice(StaffRole? Role, string Label);
+    const string AllBestRoles = "All best roles";
 
     Fm27Editor.Core.Offsets.Gender? SelectedGender() => genderFilter.SelectedIndex switch
     {
@@ -92,15 +111,23 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
         genderFilter.ItemTemplate = new FuncDataTemplate<string>((s, _) => new TextBlock { Text = Loc.S(s) });
         clubFilter.ItemTemplate = new FuncDataTemplate<string>((s, _) => new TextBlock { Text = s == AllClubs ? Loc.S(AllClubs) : s });
         jobFilter.ItemTemplate = new FuncDataTemplate<string>((s, _) => new TextBlock { Text = Loc.S(s) });
+        bestRoleFilter.ItemTemplate = new FuncDataTemplate<BestRoleChoice>((c, _) => new TextBlock { Text = Loc.S(c.Label) });
+        bestRoleFilter.ItemsSource = Enum.GetValues<StaffRole>()
+            .Select(r => new BestRoleChoice(r, StaffDetailsMassEdit.RoleLabel(r)))
+            .Prepend(new BestRoleChoice(null, AllBestRoles))
+            .ToArray();
+        bestRoleFilter.SelectedIndex = 0;
         var searchControls = new DockPanel();
         searchControls.Children.Add(searchBox);
-        var filters = new Grid { ColumnDefinitions = new ColumnDefinitions("104,*,*"), ColumnSpacing = 8 };
+        var filters = new Grid { ColumnDefinitions = new ColumnDefinitions("104,*,*,*"), ColumnSpacing = 8 };
         Grid.SetColumn(genderFilter, 0); filters.Children.Add(genderFilter);
         Grid.SetColumn(clubFilter, 1); filters.Children.Add(clubFilter);
         Grid.SetColumn(jobFilter, 2); filters.Children.Add(jobFilter);
+        Grid.SetColumn(bestRoleFilter, 3); filters.Children.Add(bestRoleFilter);
         genderFilter.SelectionChanged += (_, _) => { if (!updatingFilters) { PopulateFilters(); Filter(); } };
         clubFilter.SelectionChanged += (_, _) => { if (!updatingFilters) Filter(); };
         jobFilter.SelectionChanged += (_, _) => { if (!updatingFilters) Filter(); };
+        bestRoleFilter.SelectionChanged += (_, _) => { if (!updatingFilters) Filter(); };
         ResetFilters();
         return new StackPanel { Spacing = 6, Children = { searchControls, filters } };
     }
@@ -111,6 +138,7 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
         RefreshFilterCombo(genderFilter);
         RefreshFilterCombo(clubFilter);
         RefreshFilterCombo(jobFilter);
+        RefreshFilterCombo(bestRoleFilter);
     }
 
     void RefreshFilterCombo(ComboBox box)
@@ -125,16 +153,17 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
     }
 
     protected override string FilteredMessage(int shown, int total) =>
-        SelectedGender() is { } g && SearchText.Length == 0 && clubFilter.SelectedIndex == 0 && jobFilter.SelectedIndex == 0
+        SelectedGender() is { } g && SearchText.Length == 0 && clubFilter.SelectedIndex == 0 && jobFilter.SelectedIndex == 0 && bestRoleFilter.SelectedIndex == 0
             ? Loc.F("{0:N0} of {1:N0} staff shown ({2:N0} hidden by {3} filter)", shown, total, total - shown, Loc.S(g.ToString()))
             : base.FilteredMessage(shown, total);
 
     protected override void ConfigureColumns(DataGrid grid)
     {
-        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Name"), Binding = new Binding(nameof(StaffRow.Name)), Width = new DataGridLength(1.5, DataGridLengthUnitType.Star), MinWidth = 130 });
-        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Job"), Binding = new Binding(nameof(StaffRow.JobDisplay)), Width = new DataGridLength(1.1, DataGridLengthUnitType.Star), MinWidth = 110 });
-        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Club"), Binding = new Binding(nameof(StaffRow.Club)), Width = new DataGridLength(1.1, DataGridLengthUnitType.Star), MinWidth = 110 });
-        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Nation"), Binding = new Binding(nameof(StaffRow.Nation)), Width = new DataGridLength(0.9, DataGridLengthUnitType.Star), MinWidth = 95 });
+        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Name"), Binding = new Binding(nameof(StaffRow.Name)), Width = new DataGridLength(1.4, DataGridLengthUnitType.Star), MinWidth = 125 });
+        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Job"), Binding = new Binding(nameof(StaffRow.JobDisplay)), Width = new DataGridLength(1.0, DataGridLengthUnitType.Star), MinWidth = 100 });
+        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Best Role"), Binding = new Binding(nameof(StaffRow.BestRoleDisplay)), Width = new DataGridLength(1.15, DataGridLengthUnitType.Star), MinWidth = 115 });
+        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Club"), Binding = new Binding(nameof(StaffRow.Club)), Width = new DataGridLength(1.0, DataGridLengthUnitType.Star), MinWidth = 100 });
+        grid.Columns.Add(new DataGridTextColumn { Header = Loc.S("Nation"), Binding = new Binding(nameof(StaffRow.Nation)), Width = new DataGridLength(0.85, DataGridLengthUnitType.Star), MinWidth = 90 });
         foreach (var (h, p) in new[] { ("Age", nameof(StaffRow.Age)), ("CA", nameof(StaffRow.CA)), ("PA", nameof(StaffRow.PA)) })
         {
             var col = new DataGridTextColumn { Header = Loc.S(h), Binding = new Binding(p), Width = new DataGridLength(50), MinWidth = 44 };
@@ -169,6 +198,7 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
         genderFilter.SelectedIndex = 0;
         clubFilter.ItemsSource = new[] { AllClubs }; clubFilter.SelectedIndex = 0;
         jobFilter.ItemsSource = new[] { AllJobs }; jobFilter.SelectedIndex = 0;
+        bestRoleFilter.SelectedIndex = 0;
         updatingFilters = false;
     }
 
@@ -196,12 +226,31 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
         PopulateFilters();
     }
 
+    sealed record StaffFilterState(string? Club, string? Job, Fm27Editor.Core.Offsets.Gender? Gender, bool ExcludeWomenClubs, StaffRole? BestRole);
+
+    protected override object? CaptureFilterState()
+    {
+        var gender = SelectedGender();
+        return new StaffFilterState(
+            clubFilter.SelectedItem is string c && c != AllClubs ? c : null,
+            jobFilter.SelectedItem is string j && j != AllJobs ? j : null,
+            gender,
+            gender == Fm27Editor.Core.Offsets.Gender.Men,
+            bestRoleFilter.SelectedItem is BestRoleChoice br ? br.Role : null);
+    }
+
+    protected override IReadOnlyList<StaffRow> Apply(IReadOnlyList<StaffRow> rows, string foldedQuery, object? filterState) =>
+        filterState is StaffFilterState s
+            ? StaffFilter.Apply(rows, foldedQuery, s.Club, s.Job, s.Gender, s.ExcludeWomenClubs, s.BestRole)
+            : Apply(rows, foldedQuery);
+
     protected override IReadOnlyList<StaffRow> Apply(IReadOnlyList<StaffRow> rows, string foldedQuery) =>
         StaffFilter.Apply(rows, foldedQuery,
             clubFilter.SelectedItem is string c && c != AllClubs ? c : null,
             jobFilter.SelectedItem is string j && j != AllJobs ? j : null,
             SelectedGender(),
-            SelectedGender() == Fm27Editor.Core.Offsets.Gender.Men);
+            SelectedGender() == Fm27Editor.Core.Offsets.Gender.Men,
+            bestRoleFilter.SelectedItem is BestRoleChoice br ? br.Role : null);
 
     protected override bool Matches(StaffRow row, string q) =>
         row.SearchName.Contains(q, StringComparison.Ordinal) || row.Staff.Id.ToString(Inv).Contains(q, StringComparison.Ordinal);
@@ -212,7 +261,7 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
         if (Rows.Count == 0 && Host.Backend.State.Status == ConnectionStatus.Connected) await LoadAsync();
         var row = StaffNavigation.Find(Rows, address, id);
         if (row is null) { Host.SetStatus(Loc.S("Staff member no longer available.")); return; }
-        updatingFilters = true; clubFilter.SelectedIndex = 0; jobFilter.SelectedIndex = 0; updatingFilters = false;
+        updatingFilters = true; clubFilter.SelectedIndex = 0; jobFilter.SelectedIndex = 0; bestRoleFilter.SelectedIndex = 0; updatingFilters = false;
         Pick(row.Staff);
         Reveal(r => ReferenceEquals(r, row));
     }
@@ -360,6 +409,12 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
             badges.Children.Add(UiKit.MetaDot());
             badges.Children.Add(UiKit.MetaText(Loc.S(jobName), highlight: true));
         }
+        var bestRoleDot = UiKit.MetaDot();
+        var bestRoleBadge = UiKit.MetaText("", highlight: string.IsNullOrEmpty(jobName));
+        bestRoleDot.IsVisible = false;
+        bestRoleBadge.IsVisible = false;
+        badges.Children.Add(bestRoleDot);
+        badges.Children.Add(bestRoleBadge);
         if (s.Club is { } club && !string.IsNullOrEmpty(club.DisplayName))
         {
             badges.Children.Add(UiKit.MetaDot());
@@ -400,6 +455,12 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
             rcaDisplay.Text = result.Score is { } score ? score.ToString(Inv) : Loc.S("Unavailable");
             rcaDisplay.Foreground = UiKit.Brush(result.Score is null ? "#94A3B8" : "#4ADE80");
             ToolTip.SetTip(rcaDisplay, result.UnavailableReason is { } reason ? Loc.S(reason) : null);
+
+            string formattedBest = StaffBestRole.Format(s, Loc.S, roles);
+            bool hasBest = formattedBest.Length > 0;
+            bestRoleDot.IsVisible = hasBest;
+            bestRoleBadge.IsVisible = hasBest;
+            if (hasBest) bestRoleBadge.Text = Loc.F("Best Role: {0}", formattedBest);
         };
         refreshRca();
         var headerCommands = new StackPanel

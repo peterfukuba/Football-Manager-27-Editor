@@ -68,11 +68,20 @@ public sealed class App : Application
         var recorder = FlightRecorder.Start(typeof(App).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "dev");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => recorder?.Log("crash", e.ExceptionObject.ToString() ?? "unhandled exception");
-        TaskScheduler.UnobservedTaskException += (_, e) => recorder?.Log("error", "unobserved task exception: " + e.Exception.GetBaseException());
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            recorder?.Log("error", "unobserved task exception: " + e.Exception.GetBaseException());
+            e.SetObserved();
+        };
         Avalonia.Threading.Dispatcher.UIThread.UnhandledException += (_, e) =>
         {
             recorder?.Log("crash", "UI handler: " + e.Exception);
-            if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow window }) window.ShowUiError(e.Exception);
+            try
+            {
+                if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { MainWindow: MainWindow window })
+                    window.ShowUiError(e.Exception);
+            }
+            catch { }
             e.Handled = true;
         };
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)

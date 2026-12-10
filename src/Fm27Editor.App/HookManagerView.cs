@@ -579,6 +579,7 @@ public sealed partial class MainWindow
         stack.Children.Add(accelPanel);
         stack.Children.Add(accelHits);
         stack.Children.Add(BuildBoardRequestsCard(session));
+        stack.Children.Add(BuildForceAcceptTransferCard(session));
         window = new Window
         {
             Title = Loc.S("Gameplay Tools"),

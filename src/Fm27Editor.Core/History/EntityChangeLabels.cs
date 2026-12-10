@@ -1,3 +1,4 @@
+using Fm27Editor.Core.Agents;
 using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.Memory;
 using Fm27Editor.Core.Offsets;
@@ -11,6 +12,11 @@ public static class EntityChangeLabels
     public static Func<ulong, int, ChangeLabel?> ForReferee(ulong referee, OfficialsOffsets? offsets = null)
     {
         var map = RefereeDirectory.FieldOffsets(offsets).ToDictionary(x => referee + (ulong)x.Offset, x => new ChangeLabel(x.Name));
+        return (address, _) => map.GetValueOrDefault(address);
+    }
+    public static Func<ulong, int, ChangeLabel?> ForAgent(ulong agent, AgentOffsets? offsets = null)
+    {
+        var map = AgentDirectory.AllFieldOffsets(offsets).ToDictionary(x => agent + (ulong)x.Offset, x => new ChangeLabel(x.Name));
         return (address, _) => map.GetValueOrDefault(address);
     }
     /// <summary>

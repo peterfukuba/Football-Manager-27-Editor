@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.8.0 (Community Fork — 11/12/2026)
+
+Community fork maintained by `peterfukuba` ([peterfukuba/Football-Manager-27-Editor](https://github.com/peterfukuba/Football-Manager-27-Editor)), based on upstream `v1.5.6` by `Jackhamerp24` ([Jackhamerp24/Football-Manager-27-Editor](https://github.com/Jackhamerp24/Football-Manager-27-Editor)), licensed under **GPL-3.0-or-later**.
+
+- **Football Manager `27.2.0+2531741` (Windows Xbox / Game Pass):** generated and verified offset profile with `newbuild`, `verify-build` (writes, negative self-test, HeapGate, Continue + Load Game crash gate), `gamecheck` 74/74, and `gamewrites` 24/24; raised `staff.personListRootRva` cap to 500,000 for large saves and updated `inMatch` condition/morale probing.
+- **In-App Auto Build Support:** discover (`readOnly: true`) and verify/unlock offset profiles directly from the editor UI when FM27 updates.
+- **Agents:** dedicated Agents module, filter panel, search results, CLI `agents` command, player-agent link and editing on Player Information (negotiation traits, personality, names, client list).
+- **Force Accept Transfer UI:** Hook Manager card showing live hook status, offers seen/accepted, and managed clubs on x64 Windows.
+- **Loans & Transfers:** exercise active loan buy options permanently, edit recall / cup / purchase-after-matches loan terms, raise future-transfer offer scan cap to 500,000, and editable currency formatting.
+- **National Call-Ups:** direct call-up to senior and youth national squads alongside swap.
+- **Youth Intake:** edit candidate date of birth and nationality, plus Golden Generation and Tiered Potential intake presets.
+- **Competitions:** apply substitution-rule changes directly to upcoming scheduled fixtures, edit competition medal eligibility (minimum games and medal count), and speed up shared squad-rule reads.
+- **Staff:** compute and filter by best role across all 15 role ratings.
+- **Freezer:** preserve unresolved frozen entries across saves and show status clearly in the Freezer UI.
+- **Stability, Search & Fork Updater:** safe native name-pool repair, binary-search planned retirement lookup, cached Windows CRT `calloc` lookup, async `SaveWatcher`, direct image fallback without `config.xml`, interactive Search Results window, unified relationship person picker, Vietnamese/English localization updates, and in-app updater pointed to this fork.
+
 ## 1.5.6
 
 - **Football Manager 27.1.1:** supported on Steam Windows, Game Pass and Steam macOS. FM Touch has no 27.1.1 update yet.

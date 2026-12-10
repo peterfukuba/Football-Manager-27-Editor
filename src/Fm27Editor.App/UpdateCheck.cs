@@ -15,7 +15,7 @@ public sealed record ReleaseInfo(string Tag, string AssetName, string AssetUrl, 
 /// </summary>
 public static class UpdateCheck
 {
-    const string Repository = "Jackhamerp24/Football-Manager-27-Editor";
+    const string Repository = "peterfukuba/Football-Manager-27-Editor";
     public const string ExeName = "Fm27Editor.exe", MacDiskImageName = "Fm27Editor-mac-arm64.dmg", ChecksumsName = "SHA256SUMS.txt";
     public static string ReleasesPage => $"https://github.com/{Repository}/releases/latest";
     static string DownloadPrefix => $"https://github.com/{Repository}/releases/download/";

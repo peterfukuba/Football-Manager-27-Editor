@@ -64,7 +64,8 @@ public sealed class InMatchAbility(IProcessMemory memory, OffsetProfile profile,
                 ValidateCopy(memory, copy, uid);
                 if (!memory.TryRead(At(copy, offsets.AttributeBase), attributes)) continue;
                 int? fitness = ReadConditionPercent(copy, condition, live);
-                int? spirit = offsets.Morale is { } at && memory.TryRead(At(copy, at), morale) ? (sbyte)morale[0] : null;
+                int? spirit = offsets.Morale is { } at && memory.TryRead(At(copy, at), morale) && morale[0] is >= 1 and <= 20
+                    ? morale[0] : null;
                 values.Add(uid, new(profile.Attributes.ToDictionary(pair => pair.Key,
                     pair => AttributeScaling.ToDisplay(attributes[pair.Value - firstAttribute], profile.AttributeScale)), fitness, spirit));
             }
@@ -88,15 +89,15 @@ public sealed class InMatchAbility(IProcessMemory memory, OffsetProfile profile,
                 catch (StaleObjectException) { continue; }
                 if (!memory.TryRead(At(copy, offsets.Condition), condBuf)) continue;
                 ushort condU16 = BinaryPrimitives.ReadUInt16LittleEndian(condBuf);
-                if (condU16 == 0) continue;
+                if (condU16 is < 100 or > 10_000) continue;
                 tier1++;
                 ushort initialU16 = memory.TryRead(At(copy, offsets.InitialCondition), condBuf)
                     ? BinaryPrimitives.ReadUInt16LittleEndian(condBuf) : (ushort)0;
-                if (initialU16 == 0) continue;
+                if (!IsValidInitialCondition(initialU16)) continue;
                 if (offsets.LiveCondition is { } liveOff)
                 {
                     if (memory.TryRead(At(copy, liveOff), liveBuf) &&
-                        BinaryPrimitives.ReadUInt32LittleEndian(liveBuf) is > 0 and var liveU32 &&
+                        BinaryPrimitives.ReadUInt32LittleEndian(liveBuf) is >= 10_000 and <= 1_000_000 and var liveU32 &&
                         liveU32 < (uint)initialU16 * 100)
                         tier2++;
                 }
@@ -112,15 +113,15 @@ public sealed class InMatchAbility(IProcessMemory memory, OffsetProfile profile,
     int? ReadConditionPercent(InMatchCopy copy, byte[] condBuf, byte[] liveBuf)
     {
         if (memory.TryRead(At(copy, offsets.Condition), condBuf) &&
-            BinaryPrimitives.ReadUInt16LittleEndian(condBuf) is > 0 and var condU16)
+            BinaryPrimitives.ReadUInt16LittleEndian(condBuf) is >= 100 and <= 10_000 and var condU16)
         {
             if (offsets.LiveCondition is { } liveOff && memory.TryRead(At(copy, liveOff), liveBuf) &&
-                BinaryPrimitives.ReadUInt32LittleEndian(liveBuf) is > 0 and var liveU32)
+                BinaryPrimitives.ReadUInt32LittleEndian(liveBuf) is >= 10_000 and <= 1_000_000 and var liveU32)
                 return Math.Clamp((int)Math.Round(liveU32 / 10_000.0), 0, 100);
             return condU16 / 100;
         }
         if (memory.TryRead(At(copy, offsets.InitialCondition), condBuf) &&
-            BinaryPrimitives.ReadUInt16LittleEndian(condBuf) is > 0 and var initU16)
+            BinaryPrimitives.ReadUInt16LittleEndian(condBuf) is var initU16 && IsValidInitialCondition(initU16))
             return initU16 / 100;
         return null;
     }
@@ -249,23 +250,39 @@ public sealed class InMatchAbility(IProcessMemory memory, OffsetProfile profile,
                 {
                     ulong initial = At(copy, offsets.InitialCondition);
                     ulong effective = At(copy, offsets.Condition);
-                    changed |= Stage(staged, initial, staged.Read(initial, conditionBytes.Length), conditionBytes);
+                    byte[] initBefore = staged.Read(initial, conditionBytes.Length);
+                    if (!IsValidInitialCondition(BinaryPrimitives.ReadUInt16LittleEndian(initBefore)))
+                        throw new InvalidOperationException("In-match condition offsets do not match this game build's live memory.");
                     byte[] condBefore = staged.Read(effective, conditionBytes.Length);
+                    ushort condU16 = BinaryPrimitives.ReadUInt16LittleEndian(condBefore);
+                    if (!IsValidCondition(condU16))
+                        throw new InvalidOperationException("In-match condition offsets do not match this game build's live memory.");
                     if (offsets.LiveCondition is not { } liveOff)
                     {
+                        changed |= Stage(staged, initial, initBefore, conditionBytes);
                         changed |= Stage(staged, effective, condBefore, conditionBytes);
                     }
-                    else if (BinaryPrimitives.ReadUInt16LittleEndian(condBefore) > 0)
+                    else
                     {
-                        changed |= Stage(staged, effective, condBefore, conditionBytes);
                         ulong live = At(copy, liveOff);
-                        changed |= Stage(staged, live, staged.Read(live, liveConditionBytes!.Length), liveConditionBytes);
+                        byte[]? liveBefore = condU16 > 0 ? staged.Read(live, liveConditionBytes!.Length) : null;
+                        if (liveBefore is not null && !IsValidLiveCondition(BinaryPrimitives.ReadUInt32LittleEndian(liveBefore)))
+                            throw new InvalidOperationException("In-match condition offsets do not match this game build's live memory.");
+                        changed |= Stage(staged, initial, initBefore, conditionBytes);
+                        if (condU16 > 0)
+                        {
+                            changed |= Stage(staged, effective, condBefore, conditionBytes);
+                            changed |= Stage(staged, live, liveBefore!, liveConditionBytes!);
+                        }
                     }
                 }
                 if (changes.Morale is { } morale && offsets.Morale is { } moraleOffset)
                 {
                     ulong address = At(copy, moraleOffset);
-                    changed |= Stage(staged, address, staged.Read(address, 1), [(byte)morale]);
+                    byte[] moraleBefore = staged.Read(address, 1);
+                    if (moraleBefore[0] > 20)
+                        throw new InvalidOperationException("In-match morale offset does not match this game build's live memory.");
+                    changed |= Stage(staged, address, moraleBefore, [(byte)morale]);
                 }
                 if (!changed) continue;
                 copies++;
@@ -293,6 +310,10 @@ public sealed class InMatchAbility(IProcessMemory memory, OffsetProfile profile,
         if (!staged.TryWrite(address, next)) throw new MemoryAccessException("Could not stage the match value");
         return true;
     }
+
+    static bool IsValidInitialCondition(ushort value) => value is >= 1 and <= 10_000;
+    static bool IsValidCondition(ushort value) => value == 0 || value is >= 100 and <= 10_000;
+    static bool IsValidLiveCondition(uint value) => value == 0 || value is >= 10_000 and <= 1_000_000;
 
     static ulong At(InMatchCopy copy, int offset) => checked(copy.Address + (ulong)offset);
     static ulong Word(byte[] bytes, int at) => BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(at));

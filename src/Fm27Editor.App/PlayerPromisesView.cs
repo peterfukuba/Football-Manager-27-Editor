@@ -21,11 +21,11 @@ public sealed partial class MainWindow
         public DateBox Deadline { get; } = new() { Width = 120 };
         public int Parameter0 { get; set; } = record.Parameter0;
         public int Parameter1 { get; set; } = record.Parameter1;
-        public int TypeId => (Type.SelectedItem as PromiseType)?.Id ?? record.TypeId;
+        public int TypeId => (Type.SelectedItem as PromiseType)?.Id ?? Record.TypeId;
 
         /// <summary>The list for the type box: FMRTE's 68 types, plus "Unknown (N)" when the game made a promise of a kind FMRTE does not list (67 on the Steam save).</summary>
-        public IReadOnlyList<PromiseType> TypeChoices => PromiseTypes.Find(record.TypeId) is null
-            ? [.. PromiseTypes.All, new PromiseType(record.TypeId, Loc.F("Unknown ({0})", record.TypeId), PromiseParameter.None)]
+        public IReadOnlyList<PromiseType> TypeChoices => PromiseTypes.Find(Record.TypeId) is null
+            ? [.. PromiseTypes.All, new PromiseType(Record.TypeId, Loc.F("Unknown ({0})", Record.TypeId), PromiseParameter.None)]
             : PromiseTypes.All;
     }
 

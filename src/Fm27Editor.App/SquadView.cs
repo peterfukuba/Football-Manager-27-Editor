@@ -29,14 +29,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>The name a squad tab uses for the i-th of a club's ordered teams: First team, Reserves, U21, U18 or Team n.</summary>
-    static string SquadTeamLabel(IReadOnlyList<TeamEntry> orderedTeams, int i)
-    {
-        var t = orderedTeams[i];
-        if (t.IsFirstTeam) return Loc.S("First team");
-        if (orderedTeams.Count == 2) return Loc.S("Reserves");
-        if (orderedTeams.Count == 3) return i == 1 ? Loc.S("U21") : Loc.S("U18");
-        return Loc.F("Team {0}", i + 1);
-    }
+    static string SquadTeamLabel(IReadOnlyList<TeamEntry> orderedTeams, int i) =>
+        ClubCatalog.TeamLabel(orderedTeams, i);
 
     bool HookClubSquadsView(ClubEntry club, IReadOnlyList<TeamEntry> orderedTeams, TeamEntry? activeTeam, ulong teamAddr)
     {
@@ -358,21 +352,29 @@ public sealed partial class MainWindow
 
     async void OpenPlayerFromSquad(PlayerRecord player)
     {
-        ulong addr = player.Address;
-        int? id = player.Id;
+        try
+        {
+            ulong addr = player.Address;
+            int? id = player.Id;
 
-        if (rows.Count == 0 && backend.State.Status == ConnectionStatus.Connected)
-            await LoadAsync();
+            if (rows.Count == 0 && backend.State.Status == ConnectionStatus.Connected)
+                await LoadAsync();
 
-        var target = rows.OfType<PlayerRecord>()
-            .FirstOrDefault(p => p.Address == addr || (id is not null && p.Id == id))
-            ?? player;
+            var target = rows.OfType<PlayerRecord>()
+                .FirstOrDefault(p => p.Address == addr || (id is not null && p.Id == id))
+                ?? player;
 
-        updating = true;
-        selected = target;
-        grid.SelectedItem = target;
-        updating = false;
-        ShowDetailTab(target);
-        status.Text = Loc.F("Opened {0}", target.DisplayName);
+            updating = true;
+            selected = target;
+            grid.SelectedItem = target;
+            updating = false;
+            ShowDetailTab(target);
+            status.Text = Loc.F("Opened {0}", target.DisplayName);
+        }
+        catch (Exception ex)
+        {
+            Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", "open squad player: " + ex);
+            status.Text = UserMessage.For(ex);
+        }
     }
 }

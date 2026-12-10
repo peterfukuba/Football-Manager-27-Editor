@@ -10,6 +10,7 @@ public sealed partial class MainWindow : IScreenHost
     AwardScreen awardScreen = null!;
     CityScreen cityScreen = null!;
     RefereeScreen refereeScreen = null!;
+    AgentScreen agentScreen = null!;
     StadiumScreen stadiumScreen = null!;
     NationScreen nationScreen = null!;
     CompetitionScreen competitionScreen = null!;
@@ -25,8 +26,34 @@ public sealed partial class MainWindow : IScreenHost
 
     internal static string Fold(string s)
     {
+        if (string.IsNullOrEmpty(s)) return "";
+        bool allAscii = true, hasUpper = false;
+        foreach (char c in s)
+        {
+            if (c > 0x7F) { allAscii = false; break; }
+            if ((uint)(c - 'A') <= ('Z' - 'A')) hasUpper = true;
+        }
+        if (allAscii)
+        {
+            if (!hasUpper) return s;
+            return string.Create(s.Length, s, static (dst, src) =>
+            {
+                for (int i = 0; i < src.Length; i++)
+                {
+                    char c = src[i];
+                    dst[i] = (uint)(c - 'A') <= ('Z' - 'A') ? (char)(c | 0x20) : c;
+                }
+            });
+        }
         var d = s.Normalize(System.Text.NormalizationForm.FormD);
-        return new string(d.Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray()).ToLowerInvariant();
+        Span<char> buf = d.Length <= 256 ? stackalloc char[d.Length] : new char[d.Length];
+        int len = 0;
+        foreach (char c in d)
+        {
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark)
+                buf[len++] = char.ToLowerInvariant(c);
+        }
+        return new string(buf[..len]);
     }
 
     EditorBackend IScreenHost.Backend => backend;
@@ -69,6 +96,7 @@ public sealed partial class MainWindow : IScreenHost
     Avalonia.Controls.Window IScreenHost.Window => this;
     internal void ShowUiError(Exception error) => status.Text = UserMessage.For(error);
     void IScreenHost.OpenStaff(Fm27Editor.Core.Staff.StaffRecord staff) { openLinkedEntityInNewTab = true; OpenClubStaff(staff); }
+    void IScreenHost.OpenAgent(ulong address) => OpenAgent(address);
     IReadOnlyList<Fm27Editor.Core.Players.PlayerRecord> IScreenHost.Players() => Players();
     IReadOnlyList<Fm27Editor.Core.Clubs.ClubEntry> IScreenHost.Clubs() => clubCache ??= backend.Session.LoadClubs(Players());
     Control IScreenHost.BuildKits(ulong owner, IReadOnlyList<Fm27Editor.Core.Clubs.ClubKitItem> items, Action changed) => BuildKitsControl(owner, items, changed);

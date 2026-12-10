@@ -102,6 +102,7 @@ static class SectionHost
 
     static readonly Dictionary<string, string> SelectedKey = [];
     const string DragFormat = "fm27-section";
+    static readonly DataFormat<string> SectionDragFormat = DataFormat.CreateStringApplicationFormat(DragFormat);
 
     /// <summary>Key of the section currently open in the rail, or null when that entity's rail is not built.</summary>
     public static string? Selected(string entity) => Rails.TryGetValue(entity, out var rail) ? (rail.List.SelectedItem as Entry)?.Section.Key : null;
@@ -214,9 +215,9 @@ static class SectionHost
             if (Math.Abs(position.Y - startPos.Y) < 8) return;
             if (dragFrom < 0 || dragFrom >= items.Count) return;
             pressed = null;
-            var data = new DataObject();
-            data.Set(DragFormat, dragFrom);
-            await DragDrop.DoDragDrop(e, data, DragDropEffects.Move);
+            var data = new DataTransfer();
+            data.Add(DataTransferItem.Create(SectionDragFormat, dragFrom.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            await DragDrop.DoDragDropAsync(e, data, DragDropEffects.Move);
         };
 
         list.PointerReleased += (_, _) => pressed = null;
@@ -225,8 +226,9 @@ static class SectionHost
         list.AddHandler(DragDrop.DragOverEvent, (_, e) => e.DragEffects = DragDropEffects.Move);
         list.AddHandler(DragDrop.DropEvent, (_, e) =>
         {
-            if (!e.Data.Contains(DragFormat)) return;
-            if (e.Data.Get(DragFormat) is not int from || from < 0 || from >= items.Count) return;
+            if (e.DataTransfer.TryGetValue(SectionDragFormat) is not { } raw
+                || !int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int from)
+                || from < 0 || from >= items.Count) return;
             int to = IndexAt(e.GetPosition(list).Y);
             if (to < 0 || to >= items.Count || to == from) return;
 

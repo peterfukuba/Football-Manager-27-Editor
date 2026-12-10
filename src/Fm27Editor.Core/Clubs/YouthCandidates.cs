@@ -434,6 +434,31 @@ public sealed class YouthCandidateWriter(IProcessMemory memory, OffsetProfile pr
         WriteGuarded(candidate, o.Height, Int16(candidate.Height), Int16((short)centimetres));
     }
 
+    public void SetDateOfBirth(YouthCandidate candidate, DateOnly value)
+    {
+        RequireRange(value.Year, 1800, 2300, "Birth year");
+        if (candidate.DateOfBirth is not { } cur)
+            throw new InvalidOperationException("Candidate birth date is unknown");
+        var o = Offsets();
+        byte[] expected = [..Int16((short)cur.DayOfYear), ..Int16((short)cur.Year)];
+        byte[] next = [..Int16((short)value.DayOfYear), ..Int16((short)value.Year)];
+        WriteGuarded(candidate, o.BirthDate, expected, next);
+    }
+
+    public void SetNationality(YouthCandidate candidate, ulong nationAddress)
+    {
+        if (nationAddress == 0)
+            throw new ArgumentException("Nation address cannot be zero", nameof(nationAddress));
+        if (profile.Nation is not { } nat)
+            throw new InvalidOperationException("Profile has no nation offsets");
+        Span<byte> vt = stackalloc byte[8];
+        if (!memory.TryRead(nationAddress, vt) || BitConverter.ToUInt64(vt) != moduleBase + nat.VtableRva)
+            throw new InvalidOperationException($"0x{nationAddress:X} is not a valid nation");
+        var o = Offsets();
+        WriteGuarded(candidate, o.Nationality, BitConverter.GetBytes(candidate.NationalityAddress),
+            BitConverter.GetBytes(nationAddress));
+    }
+
     YouthCandidateOffsets Offsets() =>
         profile.YouthCandidates ?? throw new InvalidOperationException("Profile has no youthCandidates offsets");
 

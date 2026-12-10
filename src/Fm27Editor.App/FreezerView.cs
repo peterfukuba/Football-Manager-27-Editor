@@ -185,13 +185,28 @@ public sealed partial class MainWindow
             {
                 Header = Loc.S("Frozen"),
                 Width = new DataGridLength(78),
-                CellTemplate = new FuncDataTemplate<FreezerRowItem>((row, _) => new TextBlock
+                CellTemplate = new FuncDataTemplate<FreezerRowItem>((row, _) =>
                 {
-                    Text = row.FrozenText,
-                    Foreground = row.IsFrozen ? Brush("#38BDF8") : Brush("#64748B"),
-                    FontWeight = FontWeight.SemiBold,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(6, 0),
+                    var text = new TextBlock
+                    {
+                        FontWeight = FontWeight.SemiBold,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(6, 0),
+                    };
+                    void Sync()
+                    {
+                        text.Text = row.FrozenText;
+                        text.Foreground = row.IsFrozen ? Brush("#38BDF8") : Brush("#64748B");
+                    }
+                    void OnRowChanged(object? sender, PropertyChangedEventArgs args)
+                    {
+                        if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName is nameof(FreezerRowItem.IsFrozen) or nameof(FreezerRowItem.FrozenText))
+                            Sync();
+                    }
+                    Sync();
+                    text.AttachedToVisualTree += (_, _) => { row.PropertyChanged -= OnRowChanged; row.PropertyChanged += OnRowChanged; Sync(); };
+                    text.DetachedFromVisualTree += (_, _) => row.PropertyChanged -= OnRowChanged;
+                    return text;
                 }),
             });
 
@@ -611,10 +626,55 @@ public sealed partial class MainWindow
         bottomActions.Margin = new Thickness(14, 8, 14, 12);
         var footerPanel = bottomActions;
 
+        var unresolvedBanner = new Border
+        {
+            Background = Brush("#2A1D12"),
+            BorderBrush = Brush("#D97706"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(10, 6),
+            Margin = new Thickness(14, 0, 14, 8),
+            IsVisible = freezer.UnresolvedCount > 0,
+        };
+        var unresolvedText = new TextBlock
+        {
+            Text = Loc.F("{0} saved freeze entry(s) were not found in this save and were skipped.", freezer.UnresolvedCount),
+            Foreground = Brush("#FCD34D"),
+            FontSize = 12.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        var pruneBtn = new Button
+        {
+            Content = Loc.S("Remove missing"),
+            FontSize = 12,
+            Padding = new Thickness(10, 0),
+            Height = 25,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        pruneBtn.Click += (_, _) =>
+        {
+            try
+            {
+                int removed = 0;
+                backend.Edits.Execute(() => removed = freezer.PruneUnresolved());
+                unresolvedBanner.IsVisible = false;
+                status.Text = Loc.F("Removed {0} missing freeze entry(s)", removed);
+            }
+            catch (Exception ex) { status.Text = Loc.F("Freezer: {0}", UserMessage.For(ex)); }
+        };
+        var unresolvedRow = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(pruneBtn, Dock.Right);
+        unresolvedRow.Children.Add(pruneBtn);
+        unresolvedRow.Children.Add(unresolvedText);
+        unresolvedBanner.Child = unresolvedRow;
+
         var root = new DockPanel();
         DockPanel.SetDock(topBar, Dock.Top);
+        DockPanel.SetDock(unresolvedBanner, Dock.Top);
         DockPanel.SetDock(footerPanel, Dock.Bottom);
         root.Children.Add(topBar);
+        root.Children.Add(unresolvedBanner);
         root.Children.Add(footerPanel);
         root.Children.Add(dataGrid);
 

@@ -259,6 +259,13 @@ public static partial class Loc
         m["Transfer Destination"] = "CLB đích chuyển nhượng";
         m["Asking Price (£)"] = "Giá rao bán (£)";
         m["Transfer Fee (£)"] = "Phí chuyển nhượng (£)";
+        m["Transfer Fee ({0})"] = "Phí chuyển nhượng ({0})";
+        m["Amounts in {0} ({1}), wages per week"] = "Đơn vị tiền: {0} ({1}); lương tính theo tuần";
+        m["Fee ({0})"] = "Phí ({0})";
+        m["Wage ({0} per week)"] = "Lương ({0} mỗi tuần)";
+        m["Agreed Price ({0})"] = "Giá thỏa thuận ({0})";
+        m["Buy Back Fee ({0})"] = "Phí mua lại ({0})";
+        m["Monthly Fee ({0})"] = "Phí hàng tháng ({0})";
         m["Wages"] = "Tiền lương";
         m["Wage contribution"] = "Đóng góp tiền lương";
         m["Annual Wage"] = "Lương hàng năm";
@@ -345,6 +352,32 @@ public static partial class Loc
         m["Saved {0}'s loan. Continue in FM to see updates."] = "Đã lưu hợp đồng cho mượn của {0}. Nhấn Continue trong FM để thấy cập nhật.";
         m["Loaned to {0}. Continue in FM to see it."] = "Đã cho {0} mượn. Nhấn Continue trong FM để thấy.";
         m["Loan stopped: {0}"] = "Đã dừng cho mượn: {0}";
+        m["Can be recalled"] = "Có thể gọi lại";
+        m["Plays in cup matches"] = "Được đá ở các trận Cúp";
+        m["Buy after matches"] = "Mua bắt buộc sau số trận";
+        m["Buy after matches: leave blank for none or enter 1 to 100"] = "Mua sau số trận: để trống nếu không có hoặc nhập từ 1 đến 100";
+        m["Exercise buy option now"] = "Kích hoạt mua đứt ngay";
+        m["Schedule buy at loan end"] = "Đặt lịch mua cuối hợp đồng mượn";
+        m["Exercise buy option: {0}"] = "Kích hoạt mua đứt: {0}";
+        m["Schedule buy option: {0}"] = "Đặt lịch mua đứt: {0}";
+        m["Transfer {0} permanently to {1}."] = "Chuyển nhượng vĩnh viễn {0} sang {1}.";
+        m["Schedule a future transfer for {0} to join {1} at loan end."] = "Đặt lịch chuyển nhượng tương lai để {0} gia nhập {1} khi hết hạn cho mượn.";
+        m["Transfer date"] = "Ngày chuyển nhượng";
+        m["Fee ({0})"] = "Phí ({0})";
+        m["Loan: Exercise buy option"] = "Cho mượn: Kích hoạt mua đứt";
+        m["Loan: Schedule buy option"] = "Cho mượn: Đặt lịch mua đứt";
+        m["The player has no active loan"] = "Cầu thủ không có hợp đồng cho mượn nào đang hoạt động";
+        m["No agreed buy price is set on this loan; enter a fee to buy now"] = "Hợp đồng cho mượn chưa có giá mua đứt; hãy nhập mức phí để mua ngay";
+        m["Parent club not found for the loaned player"] = "Không tìm thấy CLB chủ quản của cầu thủ đang được mượn";
+        m["Borrowing club not found for the loaned player"] = "Không tìm thấy CLB đang mượn cầu thủ";
+        m["Borrowing and parent clubs cannot be the same"] = "CLB mượn và CLB chủ quản không thể là cùng một CLB";
+        m["Player already has a future transfer"] = "Cầu thủ đã có một thương vụ chuyển nhượng tương lai";
+        m["Scheduled loan buy-option transfers must target the borrowing club"] = "Lịch mua đứt cuối hợp đồng mượn phải hướng tới đúng CLB đang mượn";
+        m["Invalid selling team or destination"] = "Đội bán hoặc đội đích không hợp lệ";
+        m["The game's offer list reached the supported limit"] = "Danh sách đề nghị của game đã đạt giới hạn hỗ trợ";
+        m["Completed permanent buy for {0}. Continue in FM to see updates."] = "Đã hoàn tất mua đứt {0}. Nhấn Continue trong FM để thấy cập nhật.";
+        m["Scheduled buy transfer for {0}. Continue in FM to see updates."] = "Đã đặt lịch mua đứt {0}. Nhấn Continue trong FM để thấy cập nhật.";
+        m["You"] = "Bạn";
         m["Transfer stopped: {0}"] = "Đã dừng chuyển nhượng: {0}";
         m["Move now supports only the Sell-on percentage. Untick Move now to use the other terms."] =
             "\"Chuyển ngay\" chỉ hỗ trợ % bán lại. Bỏ chọn \"Chuyển ngay\" để dùng các điều khoản khác.";
@@ -401,7 +434,16 @@ public static partial class Loc
             "{0}: {1} → {2}\n{3}: {2} → {1}\nKhông phí chuyển nhượng. Mỗi người tới đội mà người kia đang thi đấu.";
         m["Swap Call-Up"] = "Đổi suất triệu tập";
         m["Swap National Call Up"] = "Đổi suất triệu tập ĐTQG";
+        m["Direct Call-Up"] = "Triệu tập trực tiếp";
+        m["Call Up"] = "Triệu tập";
+        m["Remove Call-Up"] = "Rút khỏi danh sách";
+        m["Choose national team…"] = "Chọn đội tuyển quốc gia…";
+        m["Choose national team"] = "Chọn đội tuyển quốc gia";
         m["Reading call-ups…"] = "Đang đọc danh sách triệu tập…";
+        m["Called up {0} to {1}. Continue in FM to see updates."] =
+            "Đã triệu tập {0} lên {1}. Nhấn Continue trong FM để thấy cập nhật.";
+        m["Removed {0} from {1}. Continue in FM to see updates."] =
+            "Đã rút {0} khỏi {1}. Nhấn Continue trong FM để thấy cập nhật.";
         m["Swapped national call-ups of {0} and {1}. Continue in FM to see updates."] =
             "Đã đổi suất triệu tập ĐTQG giữa {0} và {1}. Nhấn Continue trong FM để thấy cập nhật.";
         m["{0}\n{1}  →  Free agent\nSquads: {2}   Captaincies: {3}"] =

@@ -80,6 +80,8 @@ public sealed class OffsetProfile
     public AwardOffsets? Award { get; init; }
     /// <summary>Profile <c>officials</c>: the referee array and its object layout; null uses the x86-64 default layout.</summary>
     public OfficialsOffsets? Officials { get; init; }
+    /// <summary>Profile <c>agents</c>: the agent array and its object layout; null uses the x86-64 default layout.</summary>
+    public AgentOffsets? Agents { get; init; }
     public GameDateOffsets? GameDate { get; init; }
     /// <summary>Address of a packed in-game date stored directly in the module.</summary>
     public uint? DirectGameDateRva { get; init; }
@@ -418,7 +420,7 @@ public sealed class OffsetProfile
                 Fixtures = comp.TryGetProperty("fixtures", out var fixtures) ? new Competitions.LeagueFixtureOffsets(
                     (uint)Hex(fixtures, "vtable"), (uint)Hex(fixtures, "nameVtable"),
                     Hex(fixtures, "home"), Hex(fixtures, "away"), Hex(fixtures, "name"), Hex(fixtures, "competition"),
-                    Hex(fixtures, "season"), Hex(fixtures, "date")) : null,
+                    Hex(fixtures, "season"), Hex(fixtures, "date"), OptHex(fixtures, "substitutionRules")) : null,
                 ClubSwap = comp.TryGetProperty("clubSwap", out var swap) ? new Competitions.ClubSwapOffsets(
                     Hex(swap, "teamStadium"), Hex(swap, "fixtureStadium"), Hex(swap, "secondaryStandings"),
                     Hex(swap, "standingTeam"), OptHex(swap, "standingName"), Hex(swap, "teamSeasonState"),
@@ -482,6 +484,7 @@ public sealed class OffsetProfile
                 WinnerWorldReputation = Hex(aw, "winnerWorldReputation"),
             } : null,
             Officials = root.TryGetProperty("officials", out var off) ? OfficialsOffsets.Load(off) : null,
+            Agents = root.TryGetProperty("agents", out var ag) ? AgentOffsets.Load(ag) : null,
             Extends = extendsName,
             ExpectedEmpty = root.TryGetProperty("expectedEmpty", out var ee) && ee.ValueKind == JsonValueKind.Array
                 ? ee.EnumerateArray().Select(x => x.GetString()!).ToArray()
@@ -735,6 +738,7 @@ public sealed class OffsetProfile
             Staff?.Write(w);
             Stadium?.Write(w);
             Officials?.Write(w);
+            Agents?.Write(w);
             YouthCandidates?.Write(w);
             if (Team is { } tm)
             {
@@ -952,6 +956,7 @@ public sealed class OffsetProfile
                     H("vtable", fixtures.FixtureVtable); H("nameVtable", fixtures.NameVtable);
                     H("home", fixtures.Home); H("away", fixtures.Away); H("name", fixtures.Name);
                     H("competition", fixtures.Competition); H("season", fixtures.Season); H("date", fixtures.Date);
+                    if (fixtures.SubstitutionRules is { } subs) H("substitutionRules", subs);
                     w.WriteEndObject();
                 }
                 if (comp.ClubSwap is { } swap)

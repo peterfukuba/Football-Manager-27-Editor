@@ -67,7 +67,34 @@ public static class ClubCatalog
     }
 
     public static IReadOnlyList<TeamEntry> OrderedTeams(ClubEntry club) =>
-        club.Teams.OrderByDescending(t => t.IsFirstTeam).ToArray();
+        club.Teams
+            .OrderByDescending(t => t.IsFirstTeam)
+            .ThenByDescending(t => t.AgeLimit is null or 0 or >= 99 ? 100 : t.AgeLimit.Value)
+            .ThenBy(t => t.Classification ?? int.MaxValue)
+            .ThenBy(t => t.Address)
+            .ToArray();
+
+    public static string TeamLabel(IReadOnlyList<TeamEntry> orderedTeams, int i)
+    {
+        var t = orderedTeams[i];
+        if (t.IsFirstTeam) return Loc.S("First team");
+        if (t.AgeLimit is { } age)
+        {
+            if (age is >= 15 and <= 23)
+            {
+                string key = $"U{age}";
+                return Loc.S(key);
+            }
+            if (age is 0 or >= 99)
+            {
+                int unrestricted = orderedTeams.Count(x => !x.IsFirstTeam && x.AgeLimit is 0 or >= 99);
+                return unrestricted <= 1 ? Loc.S("Reserves") : Loc.F("Team {0}", i + 1);
+            }
+        }
+        if (orderedTeams.Count == 2) return Loc.S("Reserves");
+        if (orderedTeams.Count == 3) return i == 1 ? Loc.S("U21") : Loc.S("U18");
+        return Loc.F("Team {0}", i + 1);
+    }
 
     public static TeamEntry? DefaultTeam(ClubEntry club) =>
         club.FirstTeam ?? club.Teams.FirstOrDefault();

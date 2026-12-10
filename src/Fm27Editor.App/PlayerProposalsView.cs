@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.Players;
+using Fm27Editor.Core.Settings;
 
 namespace Fm27Editor.App;
 
@@ -18,17 +19,17 @@ public sealed partial class MainWindow
         public required TextBox Wages, Started, Expires;
         public required CheckBox Rolling;
 
-        public bool Changed() => Wages.Text != Contract.Wage.ToString("N0", Inv) || Started.Text != D(Contract.Started) || Expires.Text != D(Contract.Expires)
+        public bool Changed() => Wages.Text != CurrencySetting.FormatEditable(Contract.Wage) || Started.Text != D(Contract.Started) || Expires.Text != D(Contract.Expires)
             || Rolling.IsChecked != Contract.Rolling || Type.SelectedIndex != Array.IndexOf(OfferContractTypes, (ContractType)Contract.Type);
 
         public OfferContractFields? Parse()
         {
-            if (!int.TryParse(Wages.Text, System.Globalization.NumberStyles.AllowThousands, Inv, out var w) || w is < 0 or > 3_500_000
+            if (!CurrencySetting.TryParseDisplay(Wages.Text, out long w, Contract.Wage) || w is < 0 or > 3_500_000
                 || !DateSetting.TryParse(Started.Text, out var s)
                 || !DateSetting.TryParse(Expires.Text, out var e)
                 || e < s) return null;
             var type = Type.SelectedIndex >= 0 && Type.SelectedIndex < OfferContractTypes.Length ? OfferContractTypes[Type.SelectedIndex] : (ContractType)Contract.Type;
-            return new(w, type, Rolling.IsChecked == true, s, e);
+            return new((int)w, type, Rolling.IsChecked == true, s, e);
         }
     }
 
@@ -39,7 +40,7 @@ public sealed partial class MainWindow
         {
             Contract = contract,
             Type = new ComboBox { Width = 170, ItemsSource = OfferContractTypes.Select(ContractLabels.Of).ToArray(), SelectedIndex = ti },
-            Wages = new TextBox { Width = 110, Text = contract.Wage.ToString("N0", Inv), HorizontalContentAlignment = HorizontalAlignment.Right },
+            Wages = new TextBox { Width = 110, Text = CurrencySetting.FormatEditable(contract.Wage), HorizontalContentAlignment = HorizontalAlignment.Right },
             Started = new DateBox { Width = 130, Text = D(contract.Started) },
             Expires = new DateBox { Width = 130, Text = D(contract.Expires) },
             Rolling = new CheckBox { IsChecked = contract.Rolling },
@@ -148,20 +149,20 @@ public sealed partial class MainWindow
             var feeBox = new TextBox
             {
                 Width = 140,
-                Text = deal.Fee.ToString("N0", Inv),
+                Text = CurrencySetting.FormatEditable(deal.Fee),
                 HorizontalContentAlignment = HorizontalAlignment.Right,
             };
             var applyFee = new Button { Content = Loc.S("Apply Fee") };
             applyFee.Click += (_, _) =>
             {
-                if (!int.TryParse(feeBox.Text, System.Globalization.NumberStyles.AllowThousands, Inv, out var v) || v < 0)
+                if (!CurrencySetting.TryParseDisplay(feeBox.Text, out long v, deal.Fee) || v < 0 || v > int.MaxValue)
                 {
                     status.Text = Loc.S("Transfer Fee: enter a fee of 0 or more.");
                     return;
                 }
                 try
                 {
-                    backend.Edits.Execute("Player", player.DisplayName, "Page save", () => session.TransferDealWriter.SetFee(deal, deal.Fee, v));
+                    backend.Edits.Execute("Player", player.DisplayName, "Page save", () => session.TransferDealWriter.SetFee(deal, deal.Fee, (int)v));
                     status.Text = Loc.S("Saved transfer fee. Continue in FM to see updates.");
                     RenderEditor();
                 }
@@ -260,12 +261,12 @@ public sealed partial class MainWindow
 
         foreach (var p in proposals)
         {
-            var fee = new TextBox { Width = 130, Text = p.Value.ToString("N0", Inv), HorizontalContentAlignment = HorizontalAlignment.Right };
+            var fee = new TextBox { Width = 130, Text = CurrencySetting.FormatEditable(p.Value), HorizontalContentAlignment = HorizontalAlignment.Right };
             fee.TextChanged += (_, _) => Refresh();
             fees.Add((p, fee));
             var body = new StackPanel { Spacing = 8 };
             body.Children.Add(new TextBlock { Text = $"{ProposalLabels.Type(p.Type)} · {p.From} → {p.To} · {ProposalLabels.Status(p.Status)}", FontWeight = Avalonia.Media.FontWeight.SemiBold });
-            body.Children.Add(Pairs(("Transfer Fee (£)", fee)));
+            body.Children.Add(Pairs((Loc.F("Transfer Fee ({0})", CurrencySetting.Current.Symbol), fee)));
             if (contracts.TryGetValue(p.Id, out var contract))
             {
                 editors.Add(OfferContractBox(contract, Refresh, out var view));
@@ -278,8 +279,8 @@ public sealed partial class MainWindow
             var feeChanges = new List<(TransferProposal Proposal, int Value)>();
             foreach (var f in fees)
             {
-                if (!int.TryParse(f.Fee.Text, System.Globalization.NumberStyles.AllowThousands, Inv, out var v) || v < 0) { status.Text = Loc.S("Transfer Proposals: enter a fee of 0 or more"); return; }
-                if (v != f.Proposal.Value) feeChanges.Add((f.Proposal, v));
+                if (!CurrencySetting.TryParseDisplay(f.Fee.Text, out long v, f.Proposal.Value) || v < 0 || v > int.MaxValue) { status.Text = Loc.S("Transfer Proposals: enter a fee of 0 or more"); return; }
+                if (v != f.Proposal.Value) feeChanges.Add((f.Proposal, (int)v));
             }
             var contractChanges = new List<(OfferContract Contract, OfferContractFields Fields)>();
             foreach (var e in editors.Where(e => e.Changed()))
@@ -331,7 +332,7 @@ public sealed partial class MainWindow
         form.AddRow(0, "Borrowing Club", Text(borrowingClub, 196));
         if (loan.Contract is { } c)
         {
-            form.AddRow(0, "Wages (per week)", Text(c.Wage.ToString("N0", Inv), 140, rightAlign: true));
+            form.AddRow(0, "Wages (per week)", Text(CurrencySetting.Format(c.Wage), 140, rightAlign: true));
             form.AddRow(0, "Started", Text(D(c.Started), 140));
             form.AddRow(0, "Signed", Text(D(loan.Signed), 140));
             form.AddRow(0, "Expires", Text(D(c.Expires), 140));
@@ -343,10 +344,10 @@ public sealed partial class MainWindow
 
         if (loan.Amounts is { } a)
         {
-            form.AddRow(1, "Agreed Buy Price", Text(a.AgreedPrice >= 0 ? a.AgreedPrice.ToString("N0", Inv) : Loc.S("None"), 140, rightAlign: true));
-            form.AddRow(1, "Buy-Back Fee", Text(a.BuyBackFee >= 0 ? a.BuyBackFee.ToString("N0", Inv) : Loc.S("None"), 140, rightAlign: true));
-            form.AddRow(1, "Monthly Fee", Text(a.MonthlyFee >= 0 ? a.MonthlyFee.ToString("N0", Inv) : Loc.S("None"), 140, rightAlign: true));
-            form.AddRow(1, "Unused Monthly Fee", Text(a.UnusedMonthlyFee >= 0 ? a.UnusedMonthlyFee.ToString("N0", Inv) : Loc.S("None"), 140, rightAlign: true));
+            form.AddRow(1, "Agreed Buy Price", Text(a.AgreedPrice >= 0 ? CurrencySetting.Format(a.AgreedPrice) : Loc.S("None"), 140, rightAlign: true));
+            form.AddRow(1, "Buy-Back Fee", Text(a.BuyBackFee >= 0 ? CurrencySetting.Format(a.BuyBackFee) : Loc.S("None"), 140, rightAlign: true));
+            form.AddRow(1, "Monthly Fee", Text(a.MonthlyFee >= 0 ? CurrencySetting.Format(a.MonthlyFee) : Loc.S("None"), 140, rightAlign: true));
+            form.AddRow(1, "Unused Monthly Fee", Text(a.UnusedMonthlyFee >= 0 ? CurrencySetting.Format(a.UnusedMonthlyFee) : Loc.S("None"), 140, rightAlign: true));
         }
 
         panel.Children.Add(form.BuildCard("Loan Details"));
@@ -439,11 +440,11 @@ public sealed partial class MainWindow
         var save = new Button { IsVisible = false, Content = Loc.S("Save changes"), IsEnabled = false, Classes = { "accent" } };
         var rowsOf = new List<(FutureTransfer Transfer, TextBox Date, TextBox Fee, OfferContractEditor? Contract)>();
         void Refresh() => save.IsEnabled = rowsOf.Any(r => r.Date.Text != D(r.Transfer.Date)
-            || r.Fee.Text != r.Transfer.Offer.Value.ToString("N0", Inv) || r.Contract?.Changed() == true);
+            || r.Fee.Text != CurrencySetting.FormatEditable(r.Transfer.Offer.Value) || r.Contract?.Changed() == true);
         foreach (var t in transfers)
         {
             var date = new DateBox { Width = 130, Text = D(t.Date) };
-            var fee = new TextBox { Width = 130, Text = t.Offer.Value.ToString("N0", Inv), HorizontalContentAlignment = HorizontalAlignment.Right };
+            var fee = new TextBox { Width = 130, Text = CurrencySetting.FormatEditable(t.Offer.Value), HorizontalContentAlignment = HorizontalAlignment.Right };
             date.TextChanged += (_, _) => Refresh();
             fee.TextChanged += (_, _) => Refresh();
             var body = new StackPanel { Spacing = 8 };
@@ -480,11 +481,11 @@ public sealed partial class MainWindow
             foreach (var r in rowsOf)
             {
                 if (!DateSetting.TryParse(r.Date.Text, out var d)
-                    || !int.TryParse(r.Fee.Text, System.Globalization.NumberStyles.AllowThousands, Inv, out var v) || v < 0)
+                    || !CurrencySetting.TryParseDisplay(r.Fee.Text, out long v, r.Transfer.Offer.Value) || v < 0 || v > int.MaxValue)
                 { status.Text = Loc.F("Future Transfer: enter a date like {0} and a fee of 0 or more", DateSetting.Hint); return; }
                 var t = r.Transfer;
                 if (d != t.Date) writes.Add(() => session.FutureTransferWriter.SetDate(t, d));
-                if (v != t.Offer.Value) writes.Add(() => session.ProposalWriter.SetValue(t.Offer, v));
+                if ((int)v != t.Offer.Value) writes.Add(() => session.ProposalWriter.SetValue(t.Offer, (int)v));
                 if (r.Contract is { } e && e.Changed())
                 {
                     if (e.Parse() is not { } fields) { status.Text = Loc.F("Contract: enter wages from 0 to 3,500,000 and dates like {0}, expiry after start", DateSetting.Hint); return; }

@@ -5,12 +5,20 @@ using Fm27Editor.Core.Offsets;
 namespace Fm27Editor.Core.Clubs;
 
 /// <summary>A team of a club (first team, reserves, U21, U18...) and its squad vector.</summary>
-public sealed record TeamEntry(ulong Address, ulong Club, ulong SquadBegin, int SquadCount, int SquadCapacity, bool IsFirstTeam)
+public sealed record TeamEntry(
+    ulong Address,
+    ulong Club,
+    ulong SquadBegin,
+    int SquadCount,
+    int SquadCapacity,
+    bool IsFirstTeam,
+    int? Classification = null,
+    byte? AgeLimit = null)
 {
     public bool HasRoom => SquadCount < SquadCapacity;
 }
 
-public sealed record ClubEntry(ulong Address, int? Id, string? Name, string? ShortName, ulong Finance, IReadOnlyList<TeamEntry> Teams, Gender Gender = Gender.Unknown)
+public sealed record ClubEntry(ulong Address, int? Id, string? Name, string? ShortName, ulong Finance, IReadOnlyList<TeamEntry> Teams, Gender Gender = Gender.Unknown, ulong NationAddress = 0)
 {
     public string DisplayName => ShortName ?? Name ?? $"club {Id}";
     public TeamEntry? FirstTeam => Teams.FirstOrDefault(t => t.IsFirstTeam);
@@ -96,7 +104,13 @@ public static class ClubDirectory
         var clubSet = clubs?.ToHashSet() ?? [];
         var teamsByClub = new Dictionary<ulong, List<TeamEntry>>();
         var teamArray = teams as ulong[] ?? teams.ToArray();
-        int teamReadSize = Math.Max(c.TeamClub + 8, t.Squad + 24);
+        int teamReadSize = new[]
+        {
+            c.TeamClub + 8,
+            t.Squad + 24,
+            t.Classification is { } clsOff ? clsOff + 4 : 0,
+            t.AgeLimit is { } ageOff ? ageOff + 1 : 0,
+        }.Max();
         if (memory is ReadAheadMemory ram) ram.Prefetch(teamArray, teamReadSize);
         var teamBuf = new byte[teamReadSize];
         foreach (ulong team in teamArray)
@@ -110,14 +124,17 @@ public static class ClubDirectory
             ulong cap = BitConverter.ToUInt64(teamBuf, t.Squad + 16);
             if (begin == 0 || end < begin || cap < end || (cap - begin) / 8 > MaxSquad) continue;
             int count = (int)((end - begin) / 8);
+            int? classification = t.Classification is { } cOff ? BitConverter.ToInt32(teamBuf, cOff) : null;
+            byte? ageLimit = t.AgeLimit is { } aOff ? teamBuf[aOff] : null;
             // First team: its first squad player is contracted to the team itself (one check per team keeps the scan fast).
             bool first = count > 0 && TryQ(memory, begin, out ulong player)
                          && TryQ(memory, profile.PlayerField(memory, moduleBase, player, c.PlayerContract), out ulong contract) && contract != 0
                          && TryQ(memory, contract + (ulong)c.Team, out ulong contractTeam) && contractTeam == team;
             if (!teamsByClub.TryGetValue(club, out var list)) teamsByClub[club] = list = [];
-            list.Add(new TeamEntry(team, club, begin, count, (int)((cap - begin) / 8), first));
+            list.Add(new TeamEntry(team, club, begin, count, (int)((cap - begin) / 8), first, classification, ageLimit));
         }
         int clubReadSize = Math.Max(0xD0, k.Finance is { } fin ? fin.Pointer + 8 : 0xD0);
+        if (k.Nation is { } nat && nat + 8 > clubReadSize) clubReadSize = nat + 8;
         if (memory is ReadAheadMemory clubRam) clubRam.Prefetch(clubSet.ToArray(), clubReadSize);
         var clubBuf = new byte[0xD0];
         return clubSet.Select(club =>
@@ -125,9 +142,10 @@ public static class ClubDirectory
             Array.Clear(clubBuf);
             memory.TryRead(club, clubBuf);
             ulong finance = k.Finance is { } f && TryQ(memory, club + (ulong)f.Pointer, out ulong fp) ? fp : 0;
+            ulong nationAddress = k.Nation is { } nOff && TryQ(memory, club + (ulong)nOff, out ulong np) ? np : 0;
             return new ClubEntry(club, k.Id is { } id ? BitConverter.ToInt32(clubBuf, id) : null,
                 StringAt(memory, BitConverter.ToUInt64(clubBuf, k.Name)), StringAt(memory, BitConverter.ToUInt64(clubBuf, k.ShortName)),
-                finance, teamsByClub.TryGetValue(club, out var ts) ? ts : [], GenderReader.FromClubBytes(clubBuf, k.Gender));
+                finance, teamsByClub.TryGetValue(club, out var ts) ? ts : [], GenderReader.FromClubBytes(clubBuf, k.Gender), nationAddress);
         }).ToList();
     }
 

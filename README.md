@@ -2,9 +2,11 @@
 
 # Football Manager 27 Editor
 
-[![Build](https://github.com/Jackhamerp24/Football-Manager-27-Editor/actions/workflows/build.yml/badge.svg)](https://github.com/Jackhamerp24/Football-Manager-27-Editor/actions/workflows/build.yml)
+[![Build](https://github.com/peterfukuba/Football-Manager-27-Editor/actions/workflows/build.yml/badge.svg)](https://github.com/peterfukuba/Football-Manager-27-Editor/actions/workflows/build.yml)
 
 English | [Tiếng Việt](README.vi.md)
+
+> **Community Fork Notice (GPL-3.0-or-later):** This repository ([peterfukuba/Football-Manager-27-Editor](https://github.com/peterfukuba/Football-Manager-27-Editor)) is a modified community fork maintained by `peterfukuba` (modified December 2026), based on [Jackhamerp24/Football-Manager-27-Editor](https://github.com/Jackhamerp24/Football-Manager-27-Editor). Distributed under the same **GPL-3.0-or-later** license; all original credit belongs to upstream author `Jackhamerp24`.
 
 A live in-game editor for **Football Manager 27** and **Football Manager Touch** on **Windows (Steam and Xbox / Game Pass)** and **macOS Apple silicon (Steam and Touch)**. It reads and writes the memory of the running game (`fm.exe` / `game_plugin.dll` on Windows; `Football Manager 27` or `Football Manager Touch` / `game_plugin` on macOS via a small helper installed once on first connect) without modifying game files on disk.
 
@@ -24,10 +26,10 @@ Each active build is checked against live memory, calibration values, byte-exact
 
 | Platform | Edition | Supported builds | Notes |
 |---|---|---|---|
-| **Windows 10/11 (x64)** | **Steam** | **`27.1.0+2505117`**, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Full read/write support, dual-role player-staff support, x64 runtime hooks |
-| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.1.0+2505117`**, `27.0.1+2494687`, `27.0.0+2493426` | Full parity with Steam, dual-role player-staff support |
-| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.1.0+2505117`**, `27.0.1+2503222` | NativeAOT `.dmg`, ARM64 runtime hooks, verified Continue + Load Game crash gate |
-| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.1.0+2505719`**, `27.0.1+2503222`, `27.0.0+2492889` *(experimental)* | NativeAOT `.dmg`, `27.1.0`/`27.0.1` verified Continue + Load Game crash gate (Touch has no referee list) |
+| **Windows 10/11 (x64)** | **Steam** | **`27.1.1+2511875`**, `27.1.0+2505117`, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Full read/write support, dual-role player-staff support, x64 runtime hooks (`27.2.0` not yet profiled) |
+| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.2.0+2531741`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2494687`, `27.0.0+2493426` | Full parity with Steam, dual-role player-staff support |
+| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.1.1+2511875`**, `27.1.0+2505117`, `27.0.1+2503222` | NativeAOT `.dmg`, ARM64 runtime hooks, verified Continue + Load Game crash gate (`27.2.0` not yet profiled) |
+| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.1.0+2505719`**, `27.0.1+2503222`, `27.0.0+2492889` *(experimental)* | NativeAOT `.dmg`, `27.1.0`/`27.0.1` verified Continue + Load Game crash gate (Touch has no referee list; `27.2.0` not yet profiled) |
 
 Other builds need a new offset profile; see [After a game patch](#after-a-game-patch).
 
@@ -54,8 +56,8 @@ Every release is built directly from this repository by the [Build workflow](.gi
 - Verify the signed build attestation with [GitHub CLI](https://cli.github.com):
 
   ```bash
-  gh attestation verify Fm27Editor.exe --repo Jackhamerp24/Football-Manager-27-Editor
-  gh attestation verify Fm27Editor-mac-arm64.dmg --repo Jackhamerp24/Football-Manager-27-Editor
+  gh attestation verify Fm27Editor.exe --repo peterfukuba/Football-Manager-27-Editor
+  gh attestation verify Fm27Editor-mac-arm64.dmg --repo peterfukuba/Football-Manager-27-Editor
   ```
 
 Its only network request is a single startup check for a newer release on GitHub (nothing is sent, and it fails silently offline). The only files written on disk are app settings and logs (`%LOCALAPPDATA%\Fm27Editor` on Windows; user app support folders and `favorites.json` beside the binary) plus any exports or bug-report zips you ask for.
@@ -70,6 +72,17 @@ Its only network request is a single startup check for a newer release on GitHub
 | Clubs | Information, facilities (including Corporate Facilities), finances, debts, affiliations, club vision, kits and colours, relationships, staff, squads and transfer centre |
 | World and competitions | Nations (agreements, transfer values, preferences, Euro coefficients, squads), stadiums (owner, location, capacity, pitch size, coordinates), cities (nation, region, language, weather), competitions (VAR, prize money, squad rules, standings), awards (`AWARD_MANAGER`), injury types and referees *(full FM27 builds)* |
 | Tools | Squad presets with preview and Undo (heal, fitness, morale, lift bans, remove unhappiness, work permit, Golden Generation, prevent retirement, max attributes, tactical understanding, team cohesion), Mass Edit (`Ctrl+M`), Hook Manager (Wonderkid Academy, Development Speed), Freezer, CSV/JSON and attribute export/import, Light and Dark themes, English and Vietnamese UI, currency conversion |
+
+## What's New in This Fork
+
+- **FM `27.2.0+2531741` (Windows Xbox / Game Pass):** verified offset profile (full read/write, HeapGate, Continue + Load Game crash gate) plus 500k staff cap for large databases.
+- **Agents:** browse, filter, and edit player agents (negotiation traits, personality, names, client list), view/change a player's agent on Player Information, and query via CLI (`agents`).
+- **In-App Auto Build Support:** discover (`readOnly: true`) and verify/unlock new game patch profiles directly from the editor UI.
+- **Force Accept Transfer UI:** live status card in Hook Manager showing offers seen/accepted and managed clubs (Windows x64).
+- **Transfers & Loans:** exercise active loan buy options permanently, edit recall / cup / purchase-after-matches loan terms, and editable currency formatting.
+- **National Call-Ups & Youth Intake:** direct call-ups to senior and youth national squads; edit youth candidate DOB and nationality; Golden Generation and Tiered Potential intake presets.
+- **Competitions & Staff:** update substitution rules on upcoming scheduled fixtures, edit competition medal eligibility (minimum games and medal count), faster shared squad-rule reads, and Staff Best Role calculation/filtering.
+- **Freezer, Search & Graphics:** preserve unresolved frozen entries across saves, interactive Search Results window, unified relationship person picker, async `SaveWatcher`, binary-search planned retirement lookup, and direct image fallback without `config.xml`.
 
 ## Highlights
 
@@ -172,7 +185,7 @@ Next:
 
 Not affiliated with or endorsed by Sports Interactive or SEGA. Football Manager is their trademark. Editing memory can corrupt a save, so keep backups and use a throwaway save for anything unsure. **No warranty, no liability:** provided "as is".
 
-If a save breaks or crashes, click the **bug icon** at the bottom right of the editor to create a diagnostic zip on your Desktop (your note, editor/game state, and write logs for the last 10 runs from `%LOCALAPPDATA%\Fm27Editor\logs`). No save file is included, nothing is uploaded automatically, and local folder paths are trimmed to the last folder name. Review the zip and attach it with your game build via a [GitHub Issue](https://github.com/Jackhamerp24/Football-Manager-27-Editor/issues) or email to **vuquyduong2004@gmail.com**.
+If a save breaks or crashes, click the **bug icon** at the bottom right of the editor to create a diagnostic zip on your Desktop (your note, editor/game state, and write logs for the last 10 runs from `%LOCALAPPDATA%\Fm27Editor\logs`). No save file is included, nothing is uploaded automatically, and local folder paths are trimmed to the last folder name. Review the zip and attach it with your game build via a [GitHub Issue](https://github.com/peterfukuba/Football-Manager-27-Editor/issues) on this fork. Please do not report fork-specific bugs to the upstream `Jackhamerp24/Football-Manager-27-Editor` repository.
 
 ## AI Acknowledgments
 
@@ -185,14 +198,9 @@ AI assistance was used in developing this repository, including:
 - **Muse Code:** Muse Wonder 1.0, Muse Spark 1.3 Contributor
 - **App logo:** Generated with ChatGPT Image
 
-## Support
+## Upstream Credit
 
-If the editor helps your saves, you can support maintenance and updates:
-
-- [Ko-fi](https://ko-fi.com/quyduongvu) (card or PayPal)
-- Vietnamese bank transfer (VietQR, Vietcombank): scan with any Vietnamese banking or e-wallet app
-
-<img src="docs/images/donate-vietqr.png" alt="VietQR, Vietcombank" width="220">
+This fork is based on [Football Manager 27 Editor](https://github.com/Jackhamerp24/Football-Manager-27-Editor) created by `Jackhamerp24`. Full credit for the original architecture, offset tooling, and base editor belongs to the upstream author.
 
 ## License
 

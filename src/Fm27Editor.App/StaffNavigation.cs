@@ -25,12 +25,16 @@ public static class StaffFilter
         staff.Kind.Manager || (staff.Gender != Gender.Women && staff.Club?.Gender != Gender.Women);
 
     public static IReadOnlyList<StaffRow> Apply(IEnumerable<StaffRow> rows, string foldedName, string? club, string? job,
-        Gender? gender = null, bool excludeWomenClubs = false) =>
-        rows.Where(row =>
+        Gender? gender = null, bool excludeWomenClubs = false, StaffRole? bestRole = null)
+    {
+        int roleBit = bestRole is { } role ? 1 << (int)role : 0;
+        return rows.Where(row =>
             MatchesGender(row.Staff, gender, excludeWomenClubs) &&
             (foldedName.Length == 0
                 || row.SearchName.Contains(foldedName, StringComparison.Ordinal)
                 || row.Staff.Id.ToString(CultureInfo.InvariantCulture).Contains(foldedName, StringComparison.Ordinal)) &&
             (club is null || string.Equals(row.Club, club, StringComparison.OrdinalIgnoreCase)) &&
-            (job is null || string.Equals(row.Job, job, StringComparison.OrdinalIgnoreCase))).ToArray();
+            (job is null || string.Equals(row.Job, job, StringComparison.OrdinalIgnoreCase)) &&
+            (roleBit == 0 || (row.BestRoleMask & roleBit) != 0)).ToArray();
+    }
 }

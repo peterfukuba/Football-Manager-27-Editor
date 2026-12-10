@@ -15,10 +15,17 @@ public sealed class FreezeRunner
     readonly List<FrozenPlayer> players;
     readonly List<ClubBalanceFreezer> clubs;
     readonly List<FrozenStaff> staff;
+    readonly List<SavedFrozenPlayer> unresolvedPlayers;
+    readonly List<SavedFrozenClub> unresolvedClubs;
+    readonly List<SavedFrozenStaff> unresolvedStaff;
 
     public IReadOnlyList<FrozenPlayer> Players => players;
     public IReadOnlyList<ClubBalanceFreezer> Clubs => clubs;
     public IReadOnlyList<FrozenStaff> Staff => staff;
+    public IReadOnlyList<SavedFrozenPlayer> UnresolvedPlayers => unresolvedPlayers;
+    public IReadOnlyList<SavedFrozenClub> UnresolvedClubs => unresolvedClubs;
+    public IReadOnlyList<SavedFrozenStaff> UnresolvedStaff => unresolvedStaff;
+    public int UnresolvedCount => unresolvedPlayers.Count + unresolvedClubs.Count + unresolvedStaff.Count;
 
     public FreezeRunner(GameSession session, string path, IReadOnlyList<PlayerRecord>? loadedPlayers = null,
         IReadOnlyList<ClubEntry>? loadedClubs = null, IReadOnlyList<StaffRecord>? loadedStaff = null)
@@ -37,21 +44,21 @@ public sealed class FreezeRunner
             players = [];
             clubs = [];
             staff = [];
+            unresolvedPlayers = [];
+            unresolvedClubs = [];
+            unresolvedStaff = [];
             CheckSave();
             return;
         }
         var all = loadedPlayers ?? session.Players.LoadAll();
         var allStaff = loadedStaff ?? (session.Profile.Staff is not null ? session.Staff.LoadAll() : []);
-        var entries = FreezeStore.Resolve(saved, all, loadedClubs ?? session.LoadClubs(all), allStaff);
-        if (entries.Players.Count != saved.Players.Length || entries.Clubs.Count != saved.Clubs.Length ||
-            (saved.Staff is not null && entries.Staff.Count != saved.Staff.Length) ||
-            saved.Players.Select(p => p.Id).Distinct().Count() != saved.Players.Length ||
-            saved.Clubs.Select(c => c.Id).Distinct().Count() != saved.Clubs.Length ||
-            (saved.Staff is not null && saved.Staff.Select(s => s.Id).Distinct().Count() != saved.Staff.Length))
-            throw new StaleObjectException("Some frozen player, staff or club IDs are missing or ambiguous; freeze was not started");
+        var entries = FreezeStore.ResolveDetailed(saved, all, loadedClubs ?? session.LoadClubs(all), allStaff);
         players = entries.Players.ToList();
         clubs = entries.Clubs.ToList();
         staff = entries.Staff.ToList();
+        unresolvedPlayers = entries.UnresolvedPlayers.ToList();
+        unresolvedClubs = entries.UnresolvedClubs.ToList();
+        unresolvedStaff = entries.UnresolvedStaff.ToList();
         CheckSave();
     }
 
@@ -61,7 +68,35 @@ public sealed class FreezeRunner
         if (CurrentRoot() != rootBegin) throw new StaleObjectException("Save changed; reconnect before freezing");
     }
 
-    void Persist() => FreezeStore.Save(path, key, FreezeStore.Snapshot(players, clubs, staff));
+    SavedFreezes CurrentSnapshot()
+    {
+        var active = FreezeStore.Snapshot(players, clubs, staff);
+        if (unresolvedPlayers.Count == 0 && unresolvedClubs.Count == 0 && unresolvedStaff.Count == 0)
+            return active;
+
+        var activePlayerIds = players.Select(p => p.Id).ToHashSet();
+        var activeClubIds = clubs.Select(c => c.Id).ToHashSet();
+        var activeStaffIds = staff.Select(s => s.Id).ToHashSet();
+
+        return new SavedFreezes(
+            active.Players.Concat(unresolvedPlayers.Where(u => !activePlayerIds.Contains(u.Id))).ToArray(),
+            active.Clubs.Concat(unresolvedClubs.Where(u => !activeClubIds.Contains(u.Id))).ToArray(),
+            (active.Staff ?? []).Concat(unresolvedStaff.Where(u => !activeStaffIds.Contains(u.Id))).ToArray());
+    }
+
+    void Persist() => FreezeStore.Save(path, key, CurrentSnapshot());
+
+    public int PruneUnresolved()
+    {
+        CheckSave();
+        int removed = UnresolvedCount;
+        if (removed == 0) return 0;
+        unresolvedPlayers.Clear();
+        unresolvedClubs.Clear();
+        unresolvedStaff.Clear();
+        Persist();
+        return removed;
+    }
 
     public void SetPlayer(PlayerRecord player, IEnumerable<(PlayerAttribute Attribute, FreezeMode Mode)> attributes)
     {
@@ -70,11 +105,18 @@ public sealed class FreezeRunner
         if (current?.Id != player.Id || current?.Id is not > 0) throw new StaleObjectException("Player changed");
         var entry = FrozenPlayer.Capture(current, attributes);
         players.RemoveAll(p => p.Id == entry.Id);
+        unresolvedPlayers.RemoveAll(p => p.Id == entry.Id);
         players.Add(entry);
         Persist();
     }
 
-    public void RemovePlayer(int id) { CheckSave(); players.RemoveAll(p => p.Id == id); Persist(); }
+    public void RemovePlayer(int id)
+    {
+        CheckSave();
+        players.RemoveAll(p => p.Id == id);
+        unresolvedPlayers.RemoveAll(p => p.Id == id);
+        Persist();
+    }
 
     public void SetStaff(StaffRecord staffMember, IEnumerable<(StaffAttribute Attribute, FreezeMode Mode)> attributes)
     {
@@ -83,11 +125,18 @@ public sealed class FreezeRunner
         if (current?.Id != staffMember.Id || current?.Id is not > 0) throw new StaleObjectException("Staff changed");
         var entry = FrozenStaff.Capture(current, attributes);
         staff.RemoveAll(s => s.Id == entry.Id);
+        unresolvedStaff.RemoveAll(s => s.Id == entry.Id);
         staff.Add(entry);
         Persist();
     }
 
-    public void RemoveStaff(int id) { CheckSave(); staff.RemoveAll(s => s.Id == id); Persist(); }
+    public void RemoveStaff(int id)
+    {
+        CheckSave();
+        staff.RemoveAll(s => s.Id == id);
+        unresolvedStaff.RemoveAll(s => s.Id == id);
+        Persist();
+    }
 
     /// <summary>A deliberate editor change becomes the new frozen value for that attribute.</summary>
     public void AcceptPlayerEdit(PlayerRecord player, PlayerAttribute attribute)
@@ -120,25 +169,72 @@ public sealed class FreezeRunner
             throw new StaleObjectException("Club changed");
         var entry = ClubBalanceFreezer.Capture(club, session.ClubFields, mode);
         clubs.RemoveAll(c => c.Id == entry.Id);
+        unresolvedClubs.RemoveAll(c => c.Id == entry.Id);
         clubs.Add(entry);
         Persist();
     }
 
-    public void RemoveClub(int id) { CheckSave(); clubs.RemoveAll(c => c.Id == id); Persist(); }
+    public void RemoveClub(int id)
+    {
+        CheckSave();
+        clubs.RemoveAll(c => c.Id == id);
+        unresolvedClubs.RemoveAll(c => c.Id == id);
+        Persist();
+    }
 
-    /// <summary>Applies one pass. Any changed save or object stops the pass with a visible error.</summary>
+    /// <summary>Applies one pass. A changed save stops the pass immediately; individual stale records are moved aside so valid freezes keep running.</summary>
     public int Tick()
     {
         CheckSave();
-        var before = FreezeStore.Snapshot(players, clubs, staff);
+        var before = CurrentSnapshot();
         int writes = 0;
-        foreach (var player in players) { CheckSave(); writes += player.Reconcile(session.Players, session.Writer); }
-        foreach (var club in clubs) { CheckSave(); if (club.Reconcile(session.Memory, session.Profile, session.ClubFields)) writes++; }
-        foreach (var member in staff) { CheckSave(); writes += member.Reconcile(session.Staff, session.StaffWriter); }
-        var after = FreezeStore.Snapshot(players, clubs, staff);
-        if (!SameValues(before, after)) FreezeStore.Save(path, key, after);
+
+        foreach (var player in players.ToArray())
+        {
+            CheckSave();
+            try { writes += player.Reconcile(session.Players, session.Writer); }
+            catch (StaleObjectException)
+            {
+                CheckSave();
+                players.Remove(player);
+                unresolvedPlayers.RemoveAll(u => u.Id == player.Id);
+                unresolvedPlayers.Add(new SavedFrozenPlayer(player.Id, player.Fields.ToArray()));
+            }
+        }
+
+        foreach (var club in clubs.ToArray())
+        {
+            CheckSave();
+            try { if (club.Reconcile(session.Memory, session.Profile, session.ClubFields)) writes++; }
+            catch (StaleObjectException)
+            {
+                CheckSave();
+                clubs.Remove(club);
+                unresolvedClubs.RemoveAll(u => u.Id == club.Id);
+                unresolvedClubs.Add(new SavedFrozenClub(club.Id, club.Value, club.Mode));
+            }
+        }
+
+        foreach (var member in staff.ToArray())
+        {
+            CheckSave();
+            try { writes += member.Reconcile(session.Staff, session.StaffWriter); }
+            catch (StaleObjectException)
+            {
+                CheckSave();
+                staff.Remove(member);
+                unresolvedStaff.RemoveAll(u => u.Id == member.Id);
+                unresolvedStaff.Add(new SavedFrozenStaff(member.Id, member.Fields.ToArray(), member.CurrentAbility));
+            }
+        }
+
+        var after = CurrentSnapshot();
+        if (!SameSnapshot(before, after)) FreezeStore.Save(path, key, after);
         return writes;
     }
+
+    static bool SameSnapshot(SavedFreezes a, SavedFreezes b) =>
+        SameValues(a, b) && (a.Staff ?? []).Length == (b.Staff ?? []).Length && (a.Clubs ?? []).Length == (b.Clubs ?? []).Length;
 
     static bool SameValues(SavedFreezes a, SavedFreezes b) =>
         a.Players.Length == b.Players.Length && a.Clubs.SequenceEqual(b.Clubs) &&

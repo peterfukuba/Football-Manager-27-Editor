@@ -26,11 +26,12 @@ internal sealed record CompetitionDraft(string? Reputation, string? Substitution
     IReadOnlyDictionary<(int ClubId, CompetitionStandingField Field), string>? StandingPoints = null,
     byte? VarType = null, bool? VarTvOnly = null, bool? VarEnabled = null, string? VarFromDate = null,
     IReadOnlyDictionary<int, string>? CommonRules = null, bool? ClassificationEnabled = null,
-    byte? UsesExtraOfficials = null, byte? SeatedStadiumsOnly = null)
+    byte? UsesExtraOfficials = null, byte? SeatedStadiumsOnly = null,
+    string? MedalMinGames = null, string? MedalCount = null)
 {
     public static CompetitionDraft Empty { get; } = new(null, null, null, null, null, null, null, null);
 
-    public bool Any => new[] { Reputation, SubstitutionRules, Foreground, Background, Trim, WinterBall, WinterBallStart, WinterBallEnd, PrizeWin, PrizeDraw, PrizeDefeat }
+    public bool Any => new[] { Reputation, SubstitutionRules, Foreground, Background, Trim, WinterBall, WinterBallStart, WinterBallEnd, PrizeWin, PrizeDraw, PrizeDefeat, MedalMinGames, MedalCount }
         .Any(v => v is not null) || Positions is { Count: > 0 } || StandingPoints is { Count: > 0 }
         || VarType is not null || VarTvOnly is not null || VarEnabled is not null || VarFromDate is not null
         || CommonRules is { Count: > 0 } || ClassificationEnabled is not null
@@ -50,6 +51,7 @@ internal sealed class CompetitionState
     public Dictionary<int, CompetitionSquadRules> CommonRules { get; } = [];
     public IReadOnlyList<CompetitionStanding>? Standings { get; set; }
     public CompetitionVar? Var { get; set; }
+    public CompetitionMedals? Medals { get; set; }
 }
 
 /// <summary>Competitions: reputation, colours, winter ball, VAR, prize money, squad rules and standings.</summary>
@@ -254,8 +256,13 @@ internal sealed class CompetitionScreen(IScreenHost host)
         var details = Held(pending, state.Details, () => session.CompetitionDetails.Read(c), v => state.Details = v);
         var standings = Held(pending, state.Standings, () => session.CompetitionStandings.Read(c), v => state.Standings = v);
         var varSettings = Held(pending, state.Var, () => session.CompetitionVar.Read(c), v => state.Var = v);
+        var medals = Held(pending, state.Medals, () => session.CompetitionMedals.Read(c), v => state.Medals = v);
 
         var reputation = Field(draft.Reputation ?? c.Reputation.ToString(Inv), 76, true);
+        var medalMinGames = medals is null ? null : Field(draft.MedalMinGames ?? medals.EffectiveMinGames.ToString(Inv), 76, true);
+        var medalCount = medals is null ? null : Field(draft.MedalCount ?? medals.EffectiveNumberOfMedals.ToString(Inv), 76, true);
+        if (medalMinGames is not null && !medals!.CanWriteMinGames) medalMinGames.IsReadOnly = true;
+        if (medalCount is not null && !medals!.CanWriteNumberOfMedals) medalCount.IsReadOnly = true;
         var subsOptions = SubstitutionOptions(c.SubstitutionRules);
         byte currentSubs = byte.TryParse(draft.SubstitutionRules, out byte drafted) ? drafted : c.SubstitutionRules;
         var subs = new ComboBox { Width = 196, ItemsSource = subsOptions, SelectedItem = subsOptions.First(o => o.Value == currentSubs) };
@@ -293,13 +300,17 @@ internal sealed class CompetitionScreen(IScreenHost host)
             if (ruleCodes.Length == 0) ruleCodes = CommonRuleLabels.Keys.ToArray();
             var variantsByCode = session.CompetitionSquadRules.ReadVariants(c)
                 .GroupBy(variant => variant.Code).ToDictionary(group => group.Key, group => group.ToArray());
+            var codesToRead = pending
+                ? ruleCodes.Where(code => !state.CommonRules.ContainsKey(code)).ToArray()
+                : ruleCodes;
+            var batchRules = session.CompetitionSquadRules.ReadRules(c, codesToRead, peers);
             foreach (int code in ruleCodes)
             {
                 CompetitionSquadRules? snapshot;
                 if (pending && state.CommonRules.TryGetValue(code, out var staged)) snapshot = staged;
                 else
                 {
-                    snapshot = session.CompetitionSquadRules.ReadRule(c, code, null, peers);
+                    snapshot = batchRules.GetValueOrDefault(code);
                     if (snapshot is { CanWrite: true }) state.CommonRules[code] = snapshot; else state.CommonRules.Remove(code);
                 }
                 string label = RuleLabel(code, snapshot?.IsMinimum);
@@ -380,11 +391,74 @@ internal sealed class CompetitionScreen(IScreenHost host)
                 varSettings is null ? null : Diff(varFromDate!.Text, Date(varSettings.FromDate)),
                 commonRuleFields.Where(item => item.Snapshot is not null).Select(item => (item.Code, Text: Diff(item.Box.Text, item.Snapshot!.MaximumSquadSize.ToString(Inv))))
                     .Where(item => item.Text is not null).ToDictionary(item => item.Code, item => item.Text!),
-                classification is not null && classificationEnabled!.IsChecked != (classification.Amounts.Count > 0) ? classificationEnabled.IsChecked : null);
+                classification is not null && classificationEnabled!.IsChecked != (classification.Amounts.Count > 0) ? classificationEnabled.IsChecked : null,
+                state.Draft.UsesExtraOfficials,
+                state.Draft.SeatedStadiumsOnly,
+                medals is null ? null : Diff(medalMinGames!.Text, medals.EffectiveMinGames.ToString(Inv)),
+                medals is null ? null : Diff(medalCount!.Text, medals.EffectiveNumberOfMedals.ToString(Inv)));
             changed();
         }
         reputation.TextChanged += (_, _) => Restage();
-        subs.SelectionChanged += (_, _) => Restage();
+        if (medalMinGames is not null) medalMinGames.TextChanged += (_, _) => Restage();
+        if (medalCount is not null) medalCount.TextChanged += (_, _) => Restage();
+        Button? applyUpcomingSubsBtn = null;
+        if (session.CompetitionFixtureSubstitutions.IsSupported)
+        {
+            applyUpcomingSubsBtn = new Button
+            {
+                Content = Loc.S("Apply to upcoming matches"),
+                IsEnabled = currentSubs != CompetitionWriter.SubstitutionRulesNone,
+            };
+            applyUpcomingSubsBtn.Click += async (_, _) =>
+            {
+                if (subs.SelectedItem is not SubstitutionOption selectedOpt || selectedOpt.Value == CompetitionWriter.SubstitutionRulesNone)
+                {
+                    Host.SetStatus(Loc.S("Choose a concrete substitution rule (not Do Not Override) first."));
+                    return;
+                }
+                applyUpcomingSubsBtn.IsEnabled = false;
+                Host.SetStatus(Loc.S("Scanning upcoming matches…"));
+                try
+                {
+                    var upcoming = await Task.Run(() => session.CompetitionFixtureSubstitutions.ReadUpcoming(c));
+                    if (upcoming.Count == 0)
+                    {
+                        Host.SetStatus(Loc.S("No upcoming scheduled matches found for this competition."));
+                        return;
+                    }
+                    bool compUpdated = false;
+                    int updated = 0;
+                    Host.Backend.Edits.Execute(HistoryKind, c.DisplayName, "Scheduled match substitution rules", () =>
+                    {
+                        if (c.SubstitutionRules != selectedOpt.Value)
+                        {
+                            session.CompetitionWriter.SetSubstitutionRules(c, selectedOpt.Value);
+                            compUpdated = true;
+                        }
+                        updated = session.CompetitionFixtureSubstitutions.Apply(c, upcoming, selectedOpt.Value);
+                    });
+                    if (compUpdated)
+                    {
+                        state.Draft = state.Draft with { SubstitutionRules = null };
+                        ReloadAndRender(c);
+                    }
+                    Host.SetStatus(updated == 0 && !compUpdated
+                        ? Loc.F("All {0} upcoming match record(s) already use this substitution rule.", upcoming.Count)
+                        : Loc.F("Updated {0} upcoming match record(s). Continue in FM to see updates.", updated));
+                }
+                catch (Exception ex) { Host.SetStatus(UserMessage.For(ex)); }
+                finally
+                {
+                    applyUpcomingSubsBtn.IsEnabled = subs.SelectedItem is SubstitutionOption opt && opt.Value != CompetitionWriter.SubstitutionRulesNone;
+                }
+            };
+        }
+        subs.SelectionChanged += (_, _) =>
+        {
+            if (applyUpcomingSubsBtn is not null)
+                applyUpcomingSubsBtn.IsEnabled = subs.SelectedItem is SubstitutionOption opt && opt.Value != CompetitionWriter.SubstitutionRulesNone;
+            Restage();
+        };
         foreach (var (_, current, swatch, box) in colourFields)
             box.TextChanged += (_, _) => { swatch.Background = new SolidColorBrush(Color.FromUInt32(ParseColour(box.Text) ?? current)); Restage(); };
         start.TextChanged += (_, _) => Restage();
@@ -428,7 +502,15 @@ internal sealed class CompetitionScreen(IScreenHost host)
 
         // Overview
         var overviewLeft = new StackPanel { Spacing = 12 };
-        overviewLeft.Children.Add(CardRows("Competition", [(Loc.S("Reputation"), reputation), (Loc.S("Substitution Rules"), subs)]));
+        var compRows = new List<(string Label, Control Value)> { (Loc.S("Reputation"), reputation), (Loc.S("Substitution Rules"), subs) };
+        if (applyUpcomingSubsBtn is not null)
+            compRows.Add((Loc.S("Scheduled Matches"), applyUpcomingSubsBtn));
+        overviewLeft.Children.Add(CardRows("Competition", compRows));
+        if (medals is not null)
+            overviewLeft.Children.Add(CardRows("Medal Rules", [
+                (Loc.S("Min Appearances for Medal"), medalMinGames!),
+                (Loc.S("Number of Medals"), medalCount!),
+            ]));
         if (details is not null)
             overviewLeft.Children.Add(CardRows("Details", DetailRows(details, state, changed)));
         if (varSettings is not null)
@@ -567,7 +649,8 @@ internal sealed class CompetitionScreen(IScreenHost host)
 
     Control StandingsTable(IReadOnlyList<CompetitionStanding> standings, (CompetitionStanding Row, CompetitionStandingField Kind, TextBox Box)[] fields, CompetitionStandingField[] columns)
     {
-        var names = Host.Clubs().ToDictionary(club => club.Address);
+        var names = new Dictionary<ulong, Fm27Editor.Core.Clubs.ClubEntry>();
+        foreach (var club in Host.Clubs()) names.TryAdd(club.Address, club);
         var table = new StackPanel { Spacing = 0 };
         var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("34,*,50,46,46,46,48,48,54"), ColumnSpacing = 4 };
         string[] headers = ["Pos", "Team", "GP", "W", "D", "L", "GS", "GA", "Pts"];
@@ -594,7 +677,12 @@ internal sealed class CompetitionScreen(IScreenHost host)
             var name = Label(names.GetValueOrDefault(clubAddress)?.DisplayName ?? row.ClubId.ToString(Inv), "#F1F5F9");
             name.FontWeight = FontWeight.Medium;
             name.Cursor = new Cursor(StandardCursorType.Hand);
-            name.PointerPressed += async (_, e) => { if (e.ClickCount >= 2 && clubAddress != 0) await Host.OpenClubAsync(clubAddress); };
+            name.PointerPressed += async (_, e) =>
+            {
+                if (e.ClickCount < 2 || clubAddress == 0) return;
+                try { await Host.OpenClubAsync(clubAddress); }
+                catch (Exception ex) { Host.SetStatus(UserMessage.For(ex)); }
+            };
             Grid.SetColumn(name, 1);
             rowGrid.Children.Add(name);
 
@@ -699,6 +787,20 @@ internal sealed class CompetitionScreen(IScreenHost host)
         if (d.VarType is { } vt) varEdits.Add((CompetitionVarField.Type, vt));
         if (d.VarTvOnly is { } tv) varEdits.Add((CompetitionVarField.TvOnly, tv ? (byte)1 : (byte)0));
         if (d.VarEnabled is { } enabled) varEdits.Add((CompetitionVarField.Enabled, enabled ? (byte)1 : (byte)0));
+        int? medalMinGames = null;
+        if (d.MedalMinGames is { } minText)
+        {
+            if (!int.TryParse(minText.Trim(), NumberStyles.Integer, Inv, out int value) || value is < 0 or > CompetitionMedalsAccess.MaxMinGames)
+                return Loc.F("Min appearances for medal: enter a whole number 0 to {0}", CompetitionMedalsAccess.MaxMinGames);
+            medalMinGames = value;
+        }
+        int? medalCount = null;
+        if (d.MedalCount is { } countText)
+        {
+            if (!int.TryParse(countText.Trim(), NumberStyles.Integer, Inv, out int value) || value is < -1 or > CompetitionMedalsAccess.MaxNumberOfMedals)
+                return Loc.F("Number of medals: enter -1 (unlimited) or 0 to {0}", CompetitionMedalsAccess.MaxNumberOfMedals);
+            medalCount = value;
+        }
 
         write = () =>
         {
@@ -775,6 +877,22 @@ internal sealed class CompetitionScreen(IScreenHost host)
                 {
                     session.CompetitionVar.SetFromDate(snapshot, varFromDate);
                     steps.Add($"VAR from date: {(varFromDate is { } from ? DateSetting.Format(from) : "none")}");
+                }
+            }
+            if (medalMinGames is not null || medalCount is not null)
+            {
+                var medalsSnap = state.Medals ?? throw new InvalidOperationException("Medal rules snapshot is unavailable");
+                if (medalMinGames is { } mv)
+                {
+                    if (mv != medalsSnap.EffectiveMinGames) steps.Add($"medal min games {medalsSnap.EffectiveMinGames} → {mv}");
+                    session.SetCompetitionMedalMinGames(medalsSnap, mv);
+                }
+                if (medalCount is { } mc)
+                {
+                    if (medalMinGames is not null)
+                        medalsSnap = session.CompetitionMedals.Read(c) ?? throw new InvalidOperationException("Medal rules snapshot is unavailable");
+                    if (mc != medalsSnap.EffectiveNumberOfMedals) steps.Add($"number of medals {medalsSnap.EffectiveNumberOfMedals} → {mc}");
+                    session.SetCompetitionMedalCount(medalsSnap, mc);
                 }
             }
             return steps.Count;

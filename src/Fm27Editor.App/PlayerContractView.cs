@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Fm27Editor.Core.Clubs;
 using Fm27Editor.Core.Players;
+using Fm27Editor.Core.Settings;
 using Fm27Editor.Core.Transfer;
 
 namespace Fm27Editor.App;
@@ -73,7 +74,12 @@ public sealed partial class MainWindow
             }
         }
         catch (Exception ex) { panel.Children.Add(new TextBlock { Text = UserMessage.For(ex), Foreground = Brush("#94A3B8") }); return panel; }
-        panel.Children.Add(new TextBlock { Text = Loc.S("Amounts in GBP (£), wages per week"), Foreground = UiKit.TextMuted, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock
+        {
+            Text = Loc.F("Amounts in {0} ({1}), wages per week", CurrencySetting.Current.Code, CurrencySetting.Current.Symbol),
+            Foreground = UiKit.TextMuted,
+            TextWrapping = TextWrapping.Wrap,
+        });
         var s = draft.Snapshot;
         Button? save = null;
         void Changed(string key, string original, string value)
@@ -136,12 +142,11 @@ public sealed partial class MainWindow
 
         // Two columns of label + value using reusable OOP TwoColumnFormBuilder.
         var form = new UiKit.TwoColumnFormBuilder();
-        static TextBlock Unknown() => new() { Text = Loc.S("Unknown"), FontSize = 13, Foreground = Brush("#94A3B8"), VerticalAlignment = VerticalAlignment.Center };
         form.AddRow(0, "Type", s.Type is { } t ? Choice("Type", t, ContractLabels.Of, Enum.GetValues<ContractType>()) : null);
         form.AddRow(0, "Started", s.Started is not null || backend.Session.Profile.Contract?.Started is not null ? DateText("Started", D(s.Started)) : null);
         form.AddRow(0, "Signed", DateText("Signed", D(s.Signed)));
-        form.AddRow(0, "Wages (per week)", Text("Wage", s.Wage.ToString(Inv)));
-        form.AddRow(0, "Loyalty Bonus (per week)", s.LoyaltyBonus is { } lb ? Text("Loyalty Bonus", lb.ToString(Inv)) : null);
+        form.AddRow(0, "Wages (per week)", Text("Wage", CurrencySetting.FormatEditable(s.Wage)));
+        form.AddRow(0, "Loyalty Bonus (per week)", s.LoyaltyBonus is { } lb ? Text("Loyalty Bonus", CurrencySetting.FormatEditable(lb)) : null);
         form.AddRow(0, "Number", s.SquadNumber is { } n ? Text("Number", n < 0 ? "" : n.ToString(Inv), 64) : null);
         form.AddRow(0, "Transfer Status", s.Transfer is { } tl ? StatusChoice("Transfer Status", TransferNames[(int)tl], TransferNames) : null);
         form.AddRow(0, "Happiness", s.Happiness is { } h ? Text("Happiness", h.ToString(Inv), 64) : null);
@@ -176,7 +181,10 @@ public sealed partial class MainWindow
                 if (ContractLabels.TermHasValue(term.Type))
                 {
                     Cell(Unit(Loc.S("Value")), next, HorizontalAlignment.Right);
-                    Cell(Text(TermValueKey(term), term.Value.ToString(Inv), 112), next + 1, HorizontalAlignment.Right);
+                    string termText = ContractTermRules.IsMoney(term.Type)
+                        ? CurrencySetting.FormatEditable(term.Value)
+                        : term.Value.ToString(Inv);
+                    Cell(Text(TermValueKey(term), termText, 112), next + 1, HorizontalAlignment.Right);
                     next += 2;
                 }
                 if (ContractLabels.TermParameter(term.Type) is { } unit)
@@ -213,7 +221,22 @@ public sealed partial class MainWindow
                 if (addType.SelectedItem is not TermOption o) return;
                 try
                 {
-                    int value = addValue.IsVisible ? int.Parse(addValue.Text ?? "", NumberStyles.Integer, Inv) : -1;
+                    int value;
+                    if (!addValue.IsVisible)
+                    {
+                        value = -1;
+                    }
+                    else if (ContractTermRules.IsMoney(o.Type))
+                    {
+                        if (!CurrencySetting.TryParseDisplay(addValue.Text, out long parsedValue)
+                            || parsedValue is < int.MinValue or > int.MaxValue)
+                            throw new FormatException();
+                        value = (int)parsedValue;
+                    }
+                    else
+                    {
+                        value = int.Parse(addValue.Text ?? "", NumberStyles.Integer, Inv);
+                    }
                     short parameter = addParam.IsVisible ? short.Parse(addParam.Text ?? "", Inv) : (short)-1;
                     ChangeTerms(player, draft, () => backend.Session.AddContractTerm(draft.Player, draft.Snapshot, o.Type, value, parameter, future), Loc.F("Added {0}", o.Label), future);
                 }
@@ -305,17 +328,17 @@ public sealed partial class MainWindow
                 {
                     case TransferClauseKind.SellOn:
                         Cell(Line(text(main, $"{c.Percentage}", 52), Label("%")), 2);
-                        Cell(Line(Label(Loc.S("Signed for")), text(extra, c.SignedFor?.ToString(Inv) ?? "", 110)), 3);
+                        Cell(Line(Label(Loc.S("Signed for")), text(extra, c.SignedFor is { } sf ? CurrencySetting.FormatEditable(sf) : "", 110)), 3);
                         break;
                     case TransferClauseKind.AppearanceFee:
-                        Cell(text(main, $"{c.Amount}", 110), 2);
+                        Cell(text(main, c.Amount is { } appAmt ? CurrencySetting.FormatEditable(appAmt) : "", 110), 2);
                         Control[] appItems = c.AppearancesSoFar is { } soFar
                             ? [Label($"{soFar} /"), text(extra, $"{c.Appearances}", 52), Label(ContractLabels.CountUnit(c))]
                             : [text(extra, $"{c.Appearances}", 52), Label(ContractLabels.CountUnit(c))];
                         Cell(Line(appItems), 3);
                         break;
                     default:
-                        Cell(text(main, $"{c.Amount}", 110), 2);
+                        Cell(text(main, c.Amount is { } compAmt ? CurrencySetting.FormatEditable(compAmt) : "", 110), 2);
                         Cell(Line(Label(ContractLabels.Competition(c), "#CBD5E1"), Label(Loc.S("until")), dateText(extra, D(c.Ends))), 3);
                         break;
                 }
@@ -504,15 +527,21 @@ public sealed partial class MainWindow
             var c = future == 0 ? backend.Session.Contracts : backend.Session.FutureContract(future); var p = draft.Player; var d = draft.Snapshot;
             void Add<T>(string key, Func<string, T> parse, Action<T> action) { if (draft.Changes.TryGetValue(key, out var value)) { T parsed = parse(value); actions.Add(([key], () => action(parsed))); } }
             int Number(string x) => int.Parse(x, NumberStyles.Integer, Inv);
+            int MoneyRange(string x, int min, int max, long? origPounds)
+            {
+                if (!CurrencySetting.TryParseDisplay(x, out long n, origPounds))
+                    throw new FormatException(Loc.F("Expected {0}-{1}", min, max));
+                return n >= min && n <= max ? (int)n : throw new ArgumentOutOfRangeException(nameof(x), Loc.F("Expected {0}-{1}", min, max));
+            }
             DateOnly Date(string x) { var date = DateSetting.TryParse(x, out var typed) ? typed : throw new FormatException(Loc.F("Enter the date as {0}", DateSetting.Hint)); return date.Year is >= 1901 and <= 2300 ? date : throw new ArgumentOutOfRangeException(nameof(x), Loc.S("Year must be 1901-2300")); }
             int Range(string x, int min, int max) { int n = Number(x); return n >= min && n <= max ? n : throw new ArgumentOutOfRangeException(nameof(x), Loc.F("Expected {0}-{1}", min, max)); }
             T EnumValue<T>(string x) where T : struct, Enum { if (!Enum.TryParse<T>(x, true, out var v) || !Enum.IsDefined(v)) throw new FormatException($"Invalid {typeof(T).Name}: {x}"); return v; }
             // Parse everything first, so a typo stops the save before anything is written.
-            Add("Wage", x => Range(x, 0, 3_500_000), x => c.SetWage(p, x));   // in-game editor: £0 to £3.5M
+            Add("Wage", x => MoneyRange(x, 0, 3_500_000, d.Wage), x => c.SetWage(p, x));   // in-game editor: £0 to £3.5M
             Add("Expires", Date, x => c.SetExpiry(p, d, x));
             Add("Started", Date, x => c.SetStarted(p, d, x)); Add("Signed", Date, x => c.SetSigned(p, d, x)); Add("Joined Club", Date, x => c.SetJoinedClub(p, d, x));
             Add("Type", EnumValue<ContractType>, x => c.SetType(p, d, x));
-            Add("Loyalty Bonus", x => Range(x, 0, 10_000_000), x => c.SetLoyaltyBonus(p, d, x)); Add("Number", x => string.IsNullOrWhiteSpace(x) ? -1 : Range(x, 0, 99), x => c.SetSquadNumber(p, d, x));
+            Add("Loyalty Bonus", x => MoneyRange(x, 0, 10_000_000, d.LoyaltyBonus), x => c.SetLoyaltyBonus(p, d, x)); Add("Number", x => string.IsNullOrWhiteSpace(x) ? -1 : Range(x, 0, 99), x => c.SetSquadNumber(p, d, x));
             Add("Playing Time", EnumValue<PlayingTime>, x => c.SetPlayingTime(p, d, x));
             Add("Previous Playing Time", EnumValue<PlayingTime>, x => c.SetPreviousPlayingTime(p, d, x));
             // Both statuses live in one byte: write them as one change from the byte read, so neither undoes the other.
@@ -540,7 +569,9 @@ public sealed partial class MainWindow
                 string vk = TermValueKey(t), pk = TermParameterKey(t);
                 if (draft.Changes.ContainsKey(vk) || draft.Changes.ContainsKey(pk))
                 {
-                    int v = Number(draft.Changes.GetValueOrDefault(vk, t.Value.ToString(Inv)));
+                    int v = ContractTermRules.IsMoney(t.Type) && draft.Changes.TryGetValue(vk, out var rawVal)
+                        ? MoneyRange(rawVal, 0, int.MaxValue, t.Value)
+                        : Number(draft.Changes.GetValueOrDefault(vk, t.Value.ToString(Inv)));
                     short par = short.Parse(draft.Changes.GetValueOrDefault(pk, t.Parameter.ToString(Inv)), Inv);
                     actions.Add(([vk, pk], () => c.SetTerm(p, d, t.Index, v, par)));
                 }
@@ -552,7 +583,13 @@ public sealed partial class MainWindow
                 bool m = draft.Changes.TryGetValue(mk, out var mv), e = draft.Changes.TryGetValue(ek, out var ev);
                 if (m || e)
                 {
-                    var values = ClauseSaveInput.Parse(t.Kind, m, mv, e, ev);
+                    string? parsedMain = m && t.Kind != TransferClauseKind.SellOn
+                        ? MoneyRange(mv ?? "", 0, int.MaxValue, t.Amount).ToString(Inv)
+                        : mv;
+                    string? parsedExtra = e && t.Kind == TransferClauseKind.SellOn && !string.IsNullOrWhiteSpace(ev)
+                        ? MoneyRange(ev, 0, int.MaxValue, t.SignedFor).ToString(Inv)
+                        : ev;
+                    var values = ClauseSaveInput.Parse(t.Kind, m, parsedMain, e, parsedExtra);
                     string[] keys = m && e ? [mk, ek] : m ? [mk] : [ek];
                     actions.Add((keys, () => xw.SetValues(t, values.Main, values.ChangeExtra, values.ExtraNumber, values.ExtraDate)));
                 }
@@ -586,7 +623,9 @@ public sealed partial class MainWindow
         // The club's teams sit next to it; the first team is picked as soon as a club is chosen.
         var teamBox = new ComboBox { Width = 190, IsEnabled = false, PlaceholderText = Loc.S("Team") };
         TeamOption? chosenTeam = null;
-        var fee = new NumericUpDown { Minimum = 0, Maximum = 1_000_000_000, Value = 0, Increment = 100_000, FormatString = "N0", ShowButtonSpinner = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Right };
+        decimal MaxDisplay(long pounds) => Math.Max(pounds, CurrencySetting.ToDisplay(pounds));
+        static int PoundsOf(NumericUpDown box) => (int)Math.Clamp(CurrencySetting.FromDisplay(box.Value ?? 0m), 0, int.MaxValue);
+        var fee = new NumericUpDown { Minimum = 0, Maximum = MaxDisplay(1_000_000_000), Value = 0, Increment = 100_000, FormatString = "N0", ShowButtonSpinner = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Right };
         // Sell-on owed by the buyer to the seller on the next sale; 0 = none.
         var preview = new Grid { ColumnDefinitions = new ColumnDefinitions("114,*,*"), RowSpacing = 6, ColumnSpacing = 12 };
         var warning = new TextBlock { Foreground = Brush("#F59E0B"), FontSize = 13, TextWrapping = TextWrapping.Wrap, IsVisible = false };
@@ -611,14 +650,14 @@ public sealed partial class MainWindow
         // and a future transfer needs the weekly wage of the new contract, which the player enters.
         bool freeAgent = player.Contract is null;
         FreeAgentSigningPlan? freePlan = null;
-        var freeWage = new NumericUpDown { Minimum = 0, Maximum = 1_000_000_000, Value = null, Increment = 1_000, FormatString = "N0", ShowButtonSpinner = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Right };
-        NumericUpDown Money(decimal increment) => new() { Minimum = 0, Maximum = 1_000_000_000, Value = 0, Increment = increment, FormatString = "N0", ShowButtonSpinner = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Right };
+        var freeWage = new NumericUpDown { Minimum = 0, Maximum = MaxDisplay(1_000_000_000), Value = null, Increment = 1_000, FormatString = "N0", ShowButtonSpinner = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Right };
+        NumericUpDown Money(decimal increment) => new() { Minimum = 0, Maximum = MaxDisplay(1_000_000_000), Value = 0, Increment = increment, FormatString = "N0", ShowButtonSpinner = false, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Right };
         var loanWage = new NumericUpDown { Minimum = 0, Maximum = 200, Value = 100, Increment = 5, FormatString = "0'%'", ShowButtonSpinner = false, Width = 96, HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Right };
         var loanStart = new DateBox { Text = DateSetting.Format(gameDate), Width = 130, HorizontalAlignment = HorizontalAlignment.Left };
         var loanEnd = new DateBox { Text = DateSetting.Format(gameDate.AddYears(1)), Width = 130, HorizontalAlignment = HorizontalAlignment.Left };
         var loanPrice = Money(100_000);
         var loanBuyBack = Money(100_000);
-        var loanMonthly = Money(1_000); loanMonthly.Maximum = 10_000_000;   // in-game editor: £1-£10M
+        var loanMonthly = Money(1_000); loanMonthly.Maximum = MaxDisplay(10_000_000);   // in-game editor: £1-£10M
         var loanAfter = new NumericUpDown { Minimum = 0, Maximum = 27, Value = 0, Increment = 1, FormatString = "0", ShowButtonSpinner = false, Width = 96, HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Right };
         bool IsLoan() => type.SelectedIndex == 1;
         bool IsFuture() => canFuture && type.SelectedIndex == 0 && moveNow.IsChecked == false;
@@ -657,8 +696,8 @@ public sealed partial class MainWindow
             int wage = 0;
             if (Int(wageShare) > 0)
                 wage = TransferTermsLayout.WageContribution(backend.Session.Contracts.Read(player)?.Wage ?? throw new InvalidOperationException(Loc.S("The player's contract can't be read")), Int(wageShare));
-            return new TransferTerms(Int(instAmount), (byte)Int(instMonths), Int(leagueAmount), (byte)Int(leagueCount), Int(intlAmount), (byte)Int(intlCount),
-                Int(perAmount), (byte)Int(perCount), Int(goalsAmount), (byte)Int(goalsCount), Int(buyBack), (short)Int(termSellOn), termProfit.IsChecked == true,
+            return new TransferTerms(PoundsOf(instAmount), (byte)Int(instMonths), PoundsOf(leagueAmount), (byte)Int(leagueCount), PoundsOf(intlAmount), (byte)Int(intlCount),
+                PoundsOf(perAmount), (byte)Int(perCount), PoundsOf(goalsAmount), (byte)Int(goalsCount), PoundsOf(buyBack), (short)Int(termSellOn), termProfit.IsChecked == true,
                 wage, (byte)(instPeriod.SelectedIndex == 1 ? 6 : 12), friendly.IsChecked == true);
         }
         var termRows = new Control[]
@@ -711,11 +750,11 @@ public sealed partial class MainWindow
                 { warning.Text = Loc.F("Enter the start and end dates as {0}", DateSetting.Hint); warning.IsVisible = true; return; }
                 int contractWage = backend.Session.Contracts.Read(player)?.Wage ?? throw new InvalidOperationException(Loc.S("The player's contract can't be read"));
                 int wage = LoanCreator.WageFromPercent(contractWage, (int)(loanWage.Value ?? 0));
-                var offer = new LoanOffer(wage, start, end, (int)(loanPrice.Value ?? 0), (int)(loanBuyBack.Value ?? 0), (int)(loanMonthly.Value ?? 0), (int)(loanAfter.Value ?? 0));
+                var offer = new LoanOffer(wage, start, end, PoundsOf(loanPrice), PoundsOf(loanBuyBack), PoundsOf(loanMonthly), (int)(loanAfter.Value ?? 0));
                 loanPlan = backend.Session.PlanLoanCreate(player, team.Team.Address, offer, rows.OfType<PlayerRecord>());
                 int head = Row();
                 Cell(player.Club?.DisplayName ?? "", head, 1, true); Cell(chosen.Club.DisplayName, head, 2, true);
-                int w = Row(); Cell(Loc.S("Wage"), w, 0); Cell(wage.ToString("N0", Inv), w, 2);
+                int w = Row(); Cell(Loc.S("Wage"), w, 0); Cell(CurrencySetting.Format(wage), w, 2);
                 int d = Row(); Cell(Loc.S("Until"), d, 0); Cell(DateSetting.Format(end), d, 2);
                 int s = Row(); Cell(Loc.S("Squad"), s, 0); Cell($"{team.Team.SquadCount} → {team.Team.SquadCount + 1}", s, 2);
                 if (loanPlan.NeedsAllocation)
@@ -734,7 +773,7 @@ public sealed partial class MainWindow
                 freePlan = backend.Session.PlanFreeAgentSigning(player, chosen.Club, chosenTeam?.Team);
                 int head = Row();
                 Cell(Loc.S("Free agent"), head, 1, true); Cell(chosen.Club.DisplayName, head, 2, true);
-                int w = Row(); Cell(Loc.S("Wage"), w, 0); Cell(freePlan.Wage.ToString("N0", Inv), w, 2);
+                int w = Row(); Cell(Loc.S("Wage"), w, 0); Cell(CurrencySetting.Format(freePlan.Wage), w, 2);
                 int s = Row(); Cell(Loc.S("Squad"), s, 0); Cell($"{freePlan.ToTeam.SquadCount} → {freePlan.ToTeam.SquadCount + 1}", s, 2);
                 warning.Text = freePlan.NeedsAllocation
                     ? Loc.S("The new contract copies the one of the first player in the squad; change its terms afterwards on the Contract page. The contract and a new squad list are allocated in the game's heap; keep a backup of the save.")
@@ -754,12 +793,12 @@ public sealed partial class MainWindow
                 var terms = ReadTerms();
                 if (freeAgent && freeWage.Value is null)
                 { warning.Text = Loc.S("Enter the weekly wage of the new contract."); warning.IsVisible = true; return; }
-                futurePlan = backend.Session.PlanFutureTransfer(player, team.Team.Address, (int)(fee.Value ?? 0), date, terms, freeAgent ? (int)freeWage.Value!.Value : null);
+                futurePlan = backend.Session.PlanFutureTransfer(player, team.Team.Address, PoundsOf(fee), date, terms, freeAgent ? PoundsOf(freeWage) : null);
                 int head = Row();
                 Cell(player.Club?.DisplayName ?? "", head, 1, true); Cell(chosen.Club.DisplayName, head, 2, true);
-                int f = Row(); Cell(Loc.S("Fee"), f, 0); Cell(futurePlan.Fee.ToString("N0", Inv), f, 2);
+                int f = Row(); Cell(Loc.S("Fee"), f, 0); Cell(CurrencySetting.Format(futurePlan.Fee), f, 2);
                 int d = Row(); Cell(Loc.S("Date"), d, 0); Cell(DateSetting.Format(date), d, 2);
-                if (terms.WageContribution > 0) { int w = Row(); Cell(Loc.S("Wage contribution"), w, 0); Cell(terms.WageContribution.ToString("N0", Inv), w, 2); }
+                if (terms.WageContribution > 0) { int w = Row(); Cell(Loc.S("Wage contribution"), w, 0); Cell(CurrencySetting.Format(terms.WageContribution), w, 2); }
                 warning.Text = Loc.S("The offer and its contract are allocated in the game's own heap; keep a backup of the save.");
                 warning.IsVisible = true;
                 apply.IsEnabled = true;
@@ -784,10 +823,10 @@ public sealed partial class MainWindow
                 var now = ReadTerms();
                 if (now.RequiresScheduledTransfer)
                 { warning.Text = Loc.S("Move now supports only the Sell-on percentage. Untick Move now to use the other terms."); warning.IsVisible = true; return; }
-                plan = backend.Session.Transfers.Plan(player, all, chosen.Club, (int)(fee.Value ?? 0), chosenTeam?.Team);
+                plan = backend.Session.Transfers.Plan(player, all, chosen.Club, PoundsOf(fee), chosenTeam?.Team);
                 int head = Row();
                 Cell(plan.Seller.DisplayName, head, 1, true); Cell(plan.Buyer.DisplayName, head, 2, true);
-                string Money(byte[] b) => BitConverter.ToInt32(b).ToString("N0", Inv);
+                string Money(byte[] b) => CurrencySetting.Format(BitConverter.ToInt32(b));
                 var money = plan.Writes.Where(w => w.Expected.Length == 4 && w.Value.Length == 4).ToList();
                 foreach (var name in money.Select(w => w.What.Split(' ', 2)[1]).Distinct())
                 {
@@ -804,7 +843,7 @@ public sealed partial class MainWindow
                 {
                     int s = Row();
                     Cell(Loc.S("Sell-on"), s, 0);
-                    string signed = plan.Fee > 0 ? Loc.F(", signed for {0}", plan.Fee.ToString("N0", Inv)) : "";
+                    string signed = plan.Fee > 0 ? Loc.F(", signed for {0}", CurrencySetting.Format(plan.Fee)) : "";
                     Cell(Loc.F("{0}% owed{1}", percent, signed), s, 2); Cell(Loc.F("{0}% due", percent), s, 1);
                 }
                 if (plan.NeedsAllocation && percent > 0)
@@ -850,7 +889,8 @@ public sealed partial class MainWindow
                 .OrderBy(c => c.DisplayName).Select(c => new ClubOption(c)).ToList();
             var chosen = await PickerDialog.Show<ClubOption>(this, Loc.S("Choose destination club"), q => clubs.Where(o => PickerSearch.Hit(q, o.Club.DisplayName, o.Club.ShortName, o.Club.Id)).Select(o => (o.Club.DisplayName, o)).ToList());
             if (chosen is null) return;
-            var options = chosen.Club.Teams.OrderByDescending(t => t.IsFirstTeam).Select((t, i) => new TeamOption(t, i)).ToList();
+            var ordered = ClubCatalog.OrderedTeams(chosen.Club);
+            var options = ordered.Select((t, i) => new TeamOption(t, i, ClubCatalog.TeamLabel(ordered, i))).ToList();
             chosenClub = chosen;   // set before the team list changes, so the selection event previews the right club
             teamBox.ItemsSource = options;
             teamBox.IsEnabled = options.Count > 1;
@@ -875,9 +915,11 @@ public sealed partial class MainWindow
             box.ValueChanged += (_, _) => Preview();
         foreach (var box in new[] { termProfit, friendly }) box.IsCheckedChanged += (_, _) => Preview();
         instPeriod.SelectionChanged += (_, _) => Preview();
-        var feeRow = Labeled("Fee (GBP)", fee);
-        ToolTip.SetTip(feeRow, Loc.S("Amounts in GBP (£), wages per week"));
-        var freeWageRow = Labeled("Wage (GBP per week)", freeWage);
+        string curCode = CurrencySetting.Current.Code;
+        string curNote = Loc.F("Amounts in {0} ({1}), wages per week", curCode, CurrencySetting.Current.Symbol);
+        var feeRow = Labeled(Loc.F("Fee ({0})", curCode), fee);
+        ToolTip.SetTip(feeRow, curNote);
+        var freeWageRow = Labeled(Loc.F("Wage ({0} per week)", curCode), freeWage);
         freeWageRow.IsVisible = false;
         var moveNowRow = Labeled(" ", moveNow);
         moveNowRow.IsVisible = canFuture;
@@ -885,8 +927,8 @@ public sealed partial class MainWindow
         foreach (var row in futureRows) row.IsVisible = false;
         var loanRows = new Control[]
         {
-            Labeled("Wage (% of current)", loanWage), Labeled("Start", loanStart), Labeled("Until", loanEnd), Labeled("Agreed Price (GBP)", loanPrice),
-            Labeled("Buy Back Fee (GBP)", loanBuyBack), Labeled("Monthly Fee (GBP)", loanMonthly), Labeled("Purchase After (matches)", loanAfter),
+            Labeled("Wage (% of current)", loanWage), Labeled("Start", loanStart), Labeled("Until", loanEnd), Labeled(Loc.F("Agreed Price ({0})", curCode), loanPrice),
+            Labeled(Loc.F("Buy Back Fee ({0})", curCode), loanBuyBack), Labeled(Loc.F("Monthly Fee ({0})", curCode), loanMonthly), Labeled("Purchase After (matches)", loanAfter),
         };
         foreach (var row in loanRows) row.IsVisible = false;
         void ShowRows()
@@ -984,7 +1026,7 @@ public sealed partial class MainWindow
 
         var formStack = new StackPanel { Spacing = 8, Margin = new Thickness(12, 10) };
         formStack.Children.Add(from);
-        formStack.Children.Add(new TextBlock { Text = Loc.S("Amounts in GBP (£), wages per week"), Foreground = UiKit.TextMuted, TextWrapping = TextWrapping.Wrap });
+        formStack.Children.Add(new TextBlock { Text = curNote, Foreground = UiKit.TextMuted, TextWrapping = TextWrapping.Wrap });
         var destination = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
         Grid.SetColumn(teamBox, 1);
         destination.Children.Add(target);
@@ -1024,5 +1066,5 @@ public sealed partial class MainWindow
     sealed record EnumOption<T>(T Value, string Label) { public override string ToString() => Label; }
     sealed record TermOption(short Type, string Label) { public override string ToString() => Label; }
     sealed record ClubOption(ClubEntry Club) { public override string ToString() => $"{Club.DisplayName}   {Club.Id}"; }
-    sealed record TeamOption(TeamEntry Team, int Index) { public string TeamName => Team.IsFirstTeam ? Loc.S("First team") : Loc.F("Team {0}", Index + 1); public override string ToString() => $"{TeamName}   {Team.SquadCount}/{Team.SquadCapacity}"; }
+    sealed record TeamOption(TeamEntry Team, int Index, string? Label = null) { public string TeamName => Label ?? (Team.IsFirstTeam ? Loc.S("First team") : Loc.F("Team {0}", Index + 1)); public override string ToString() => $"{TeamName}   {Team.SquadCount}/{Team.SquadCapacity}"; }
 }

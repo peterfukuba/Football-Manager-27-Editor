@@ -23,7 +23,7 @@ public sealed record CompletedTransferPlan(ulong Player, ulong Person, ulong Buy
 /// </summary>
 public sealed class CompletedTransferRecord(IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
 {
-    const int MaxOffers = 100_000, MaxPersonOffers = 100;
+    const int MaxOffers = 500_000, MaxPersonOffers = 100;
 
     public CompletedTransferPlan Plan(ulong player, ulong buyerTeam, ulong sellerTeam, int fee, DateOnly today, TransferTerms? terms = null)
     {

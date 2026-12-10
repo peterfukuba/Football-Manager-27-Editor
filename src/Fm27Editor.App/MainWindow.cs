@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
 
     readonly EditorBackend backend = new();
     readonly GraphicsCatalog graphics = new();
+    SearchResultsWindow? searchResultsWindow;
     readonly ComboBox modules = new() { Width = 120 };
     readonly Border gameDateBadge = new()
     {
@@ -112,6 +113,16 @@ public sealed partial class MainWindow : Window
 
     readonly Ellipse connectionDot = new() { Width = 8, Height = 8, Fill = Brush("#64748B"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
     readonly TextBlock connection = new() { VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("#94A3B8"), FontSize = 13 };
+    readonly Button newBuildActionButton = new()
+    {
+        IsVisible = false,
+        FontSize = 12,
+        Height = 22,
+        MinHeight = 22,
+        Padding = new Thickness(8, 0),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+    string? localVerifyProfilePath;
     readonly DataGrid grid = new()
     {
         IsReadOnly = true,
@@ -144,7 +155,7 @@ public sealed partial class MainWindow : Window
     readonly LatestSearch latestPlayerSearch = new();
     IEditorModule? module;
     PlayerRecord? selected;
-    bool updating, busy;
+    bool updating, busy, freezerTickRunning, checkSelectedRunning;
     string? lastFreezeError;
     int generation, searchVersion;
     string? pendingSection;
@@ -196,13 +207,15 @@ public sealed partial class MainWindow : Window
         var topBar = BuildTopBar();
         DockPanel.SetDock(topBar, Dock.Top); root.Children.Add(topBar);
 
+        newBuildActionButton.Click += async (_, _) => await HandleNewBuildActionAsync();
+
         var statusRight = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 10,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 12, 0),
-            Children = { gameDateBadge, connectionDot, connection, BuildBugButton() },
+            Children = { gameDateBadge, connectionDot, connection, newBuildActionButton, BuildBugButton() },
         };
         var statusDock = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(statusRight, Dock.Right);
@@ -297,15 +310,20 @@ public sealed partial class MainWindow : Window
             FlightRecorder.Current?.Close();
         };
         timer.Tick += async (_, _) => await CheckSelectedAsync();
-        timer.Tick += (_, _) =>
+        timer.Tick += async (_, _) =>
         {
-            if (busy || backend.State.Status != ConnectionStatus.Connected) return;
-            if (backend.Freezer is not null) backend.TickFreezer();
-            if (backend.FreezeError is { } error && error != lastFreezeError)
+            if (busy || freezerTickRunning || backend.State.Status != ConnectionStatus.Connected) return;
+            freezerTickRunning = true;
+            try
             {
-                lastFreezeError = error;
-                status.Text = Loc.F("Freezer stopped: {0}", error);
+                if (backend.Freezer is not null) await Task.Run(() => backend.TickFreezer());
+                if (backend.FreezeError is { } error && error != lastFreezeError)
+                {
+                    lastFreezeError = error;
+                    status.Text = Loc.F("Freezer stopped: {0}", error);
+                }
             }
+            finally { freezerTickRunning = false; }
         };
         RegisterClubs();
         staffScreen = AddScreen(host => new StaffScreen(host, this) { ClearUndo = () => staffMoveUndo.Clear() });
@@ -315,6 +333,7 @@ public sealed partial class MainWindow : Window
         competitionScreen = AddScreen(host => new CompetitionScreen(host));
         awardScreen = AddScreen(host => new AwardScreen(host));
         refereeScreen = AddScreen(host => new RefereeScreen(host));
+        agentScreen = AddScreen(host => new AgentScreen(host, this));
         AddScreen(host => new InjuryTypeScreen(host));
         ShowModule("Players");
     }
@@ -534,12 +553,29 @@ public sealed partial class MainWindow : Window
             nationSource: connected ? () => nationCatalogue ?? backend.Session.Nations.LoadAll() : null,
             nationAccess: connected ? new Fm27Editor.Core.Nations.NationFieldAccess(backend.Session.Memory, backend.Session.Profile, backend.Session.ModuleBase) : null,
             nationLinks: connected ? backend.Session.NationLinks : null,
-            nationAgreements: connected ? backend.Session.NationAgreements : null);
+            nationAgreements: connected ? backend.Session.NationAgreements : null,
+            agentSource: connected && Fm27Editor.Core.Agents.AgentDirectory.Supported(backend.Session.Profile.Agents)
+                ? () => backend.Data?.Agents.Count > 0 ? backend.Data.Agents : backend.Session.ReadAgents(players)
+                : null,
+            agentRelations: statusReader is null ? null : agent => statusReader.Read(backend.Session.Owner(agent)).Entries);
         await dialog.ShowDialog(this);
         savedPresets = dialog.UpdatedPresets;
         if (dialog.Saved && dialog.SelectedScope != "Player")
         {
-            await new SearchResultsWindow(dialog.SelectedScope, dialog.MatchedStaff, dialog.MatchedClubs, backend.Session.ReadGameDate(), dialog.ScopeTotalCount, dialog.ScopeFilterNote, dialog.MatchedNations).ShowDialog(this);
+            searchResultsWindow?.Close();
+            var nationNames = (nations ?? []).GroupBy(n => n.Address).ToDictionary(g => g.Key, g => g.First().DisplayName);
+            var results = new SearchResultsWindow(
+                dialog.SelectedScope, dialog.MatchedStaff, dialog.MatchedClubs,
+                backend.Session.ReadGameDate(), dialog.ScopeTotalCount, dialog.ScopeFilterNote, dialog.MatchedNations,
+                onOpenStaff: s => { ((IScreenHost)this).OpenStaff(s); Activate(); },
+                onOpenClub: c => { openLinkedEntityInNewTab = true; _ = ((IScreenHost)this).OpenClubAsync(c.Address); Activate(); },
+                onOpenNation: n => { openLinkedEntityInNewTab = true; _ = ((IScreenHost)this).OpenNationAsync(n.Address); Activate(); },
+                agents: dialog.MatchedAgents,
+                onOpenAgent: a => { ((IScreenHost)this).OpenAgent(a.Address); Activate(); },
+                nationNames: nationNames);
+            results.Closed += (_, _) => { if (ReferenceEquals(searchResultsWindow, results)) searchResultsWindow = null; };
+            searchResultsWindow = results;
+            results.Show(this);
             RefreshQuickPresetCombo();
             return;
         }
@@ -866,13 +902,56 @@ public sealed partial class MainWindow : Window
             ConnectionStatus.UnsupportedBuild => Brush("#F59E0B"),
             _ => Brush("#64748B")
         };
+        UpdateNewBuildActionButton();
         UpdateProfileCapabilities();
+    }
+
+    void UpdateNewBuildActionButton()
+    {
+        string offsetsDir = System.IO.Path.Combine(AppContext.BaseDirectory, "offsets");
+        if (backend.State.Status == ConnectionStatus.UnsupportedBuild)
+        {
+            localVerifyProfilePath = null;
+            newBuildActionButton.Content = Loc.S("Discover new build");
+            newBuildActionButton.IsVisible = true;
+            return;
+        }
+        if (backend.State.Status == ConnectionStatus.Connected && !backend.Session.CanWrite)
+        {
+            localVerifyProfilePath = Fm27Editor.Core.Offsets.AutoBuildSupport.FindSavedProfilePath(backend.Session.Profile, offsetsDir);
+            if (localVerifyProfilePath is not null)
+            {
+                newBuildActionButton.Content = Loc.S("Verify & Unlock");
+                newBuildActionButton.IsVisible = true;
+                return;
+            }
+        }
+        localVerifyProfilePath = null;
+        newBuildActionButton.IsVisible = false;
+    }
+
+    async Task HandleNewBuildActionAsync()
+    {
+        if (busy) return;
+        string offsetsDir = System.IO.Path.Combine(AppContext.BaseDirectory, "offsets");
+        if (backend.State.Status == ConnectionStatus.UnsupportedBuild)
+        {
+            if (await NewBuildDialog.ShowDiscoverNewBuildAsync(this, offsetsDir))
+                await ConnectAsync();
+            return;
+        }
+        if (backend.State.Status == ConnectionStatus.Connected && !backend.Session.CanWrite && localVerifyProfilePath is { } path)
+        {
+            if (await NewBuildDialog.ShowVerifyAndUnlockAsync(this, backend.Session, path))
+                await ConnectAsync();
+        }
     }
 
     void UpdateProfileCapabilities()
     {
         bool connected = backend.State.Status == ConnectionStatus.Connected;
         SetModuleVisible("Referees", !connected || Fm27Editor.Core.Officials.RefereeDirectory.Supported(backend.Session.Profile.Officials));
+        SetModuleVisible("Agents", !connected || Fm27Editor.Core.Agents.AgentDirectory.Supported(backend.Session.Profile.Agents));
         if (clubSectionList.ItemsSource is not null) RefreshClubSectionRail();
     }
 
@@ -964,8 +1043,11 @@ public sealed partial class MainWindow : Window
         {
             var loaded = data is null
                 ? await module.LoadAsync(backend, CancellationToken.None)
-                : data.Players.OrderByDescending(p => p.CurrentAbility).Cast<object>().ToArray();
-            if (data is not null) RegenIds.Current = RegenIds.FirstCreatedId(data.Players.Where(p => p.Id is not null).Select(p => p.Id!.Value));
+                : await Task.Run<IReadOnlyList<object>>(() =>
+                {
+                    RegenIds.Current = RegenIds.FirstCreatedId(data.Players.Where(p => p.Id is not null).Select(p => p.Id!.Value));
+                    return data.Players.OrderByDescending(p => p.CurrentAbility).Cast<object>().ToArray();
+                });
             if (current != generation) return;
             rows = loaded;
             InvalidateRetiringPlayers();
@@ -1212,7 +1294,12 @@ public sealed partial class MainWindow : Window
         exportCsvButton.IsEnabled = exportJsonButton.IsEnabled = module is PlayersModule;
         PlayerRecord? nextSelection = null;
         if (prevSelectedAddress is { } addr)
-            nextSelection = result.OfType<PlayerRecord>().FirstOrDefault(p => p.Address == addr);
+        {
+            for (int i = 0; i < result.Count; i++)
+            {
+                if (result[i] is PlayerRecord p && p.Address == addr) { nextSelection = p; break; }
+            }
+        }
         grid.SelectedItem = nextSelection;
         updating = false;
 
@@ -1246,14 +1333,25 @@ public sealed partial class MainWindow : Window
 
     async Task CheckSelectedAsync()
     {
-        if (selected is null || busy || backend.State.Status != ConnectionStatus.Connected) return;
+        if (checkSelectedRunning || selected is null || busy || backend.SaveChanged || backend.State.Status != ConnectionStatus.Connected) return;
+        checkSelectedRunning = true;
         try
         {
             var address = selected.Address;
-            var player = await Task.Run(() => backend.Players.Reload(address));
-            if (player is null && selected?.Address == address) { status.Text = Loc.S("Player no longer available; reloading"); await LoadAsync(); }
+            var (player, saveLoaded) = await Task.Run(() =>
+            {
+                var p = backend.Players.Reload(address);
+                return (p, p is not null || SaveIsLoaded());
+            });
+            if (player is null && saveLoaded && !busy && !backend.SaveChanged && selected?.Address == address)
+            {
+                status.Text = Loc.S("Player no longer available; reloading");
+                await LoadAsync();
+            }
         }
+        catch (Exception ex) when (ex is Fm27Editor.Core.Memory.MemoryAccessException or InvalidOperationException) { }
         catch (Exception ex) { status.Text = UserMessage.For(ex); }
+        finally { checkSelectedRunning = false; }
     }
 
     static Border MetaBadge(string text, bool highlight = false) => new()

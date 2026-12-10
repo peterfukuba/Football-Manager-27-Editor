@@ -2,6 +2,7 @@
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Fm27Editor.Core.Agents;
 using Fm27Editor.Core.Nations;
 using Fm27Editor.Core.Offsets;
 using Fm27Editor.Core.Players;
@@ -12,6 +13,7 @@ public sealed partial class MainWindow
 {
     IReadOnlyList<NationRecord>? nationCatalogue;
     IReadOnlyList<CityRecord>? cityCatalogue;
+    IReadOnlyList<AgentRecord>? agentCatalogue;
     readonly Dictionary<ulong, bool> goalkeeperColumn = [];
 
     /// <summary>FMRTE's Information page: personal details, then Technical, Mental, Physical and Hidden columns on one screen.</summary>
@@ -272,6 +274,82 @@ public sealed partial class MainWindow
         if (session.Profile.Cities is not null)
             Row("City Of Birth", cityPick);
 
+        ulong agentBefore = AgentDirectory.Supported(session.Profile.Agents) ? session.ReadPlayerAgentAddress(player) : 0;
+        ulong chosenAgent = agentBefore;
+        if (AgentDirectory.Supported(session.Profile.Agents))
+        {
+            var currentAgent = agentBefore != 0
+                ? (backend.Data?.Agents.FirstOrDefault(a => a.Address == agentBefore) ?? session.Agents.Read(agentBefore))
+                : null;
+            string currentAgentName = currentAgent?.DisplayName is { Length: > 0 } n ? n
+                : agentBefore != 0 ? $"0x{agentBefore:X}" : Loc.S("None");
+
+            var agentLink = UiKit.MetaLinkButton(currentAgentName, highlight: chosenAgent != 0);
+            agentLink.HorizontalAlignment = HorizontalAlignment.Right;
+            agentLink.IsEnabled = chosenAgent != 0;
+            agentLink.Click += (_, _) => OpenAgent(chosenAgent);
+
+            var changeAgentBtn = new Button
+            {
+                Content = Loc.S("Change"),
+                FontSize = 11.5,
+                Padding = new Thickness(7, 1),
+                MinHeight = 22,
+                IsEnabled = session.CanWrite,
+            };
+            var removeAgentBtn = new Button
+            {
+                Content = Loc.S("Remove"),
+                FontSize = 11.5,
+                Padding = new Thickness(7, 1),
+                MinHeight = 22,
+                IsEnabled = session.CanWrite && chosenAgent != 0,
+            };
+
+            void UpdateAgentButtons(string label)
+            {
+                agentLink.Content = label;
+                agentLink.IsEnabled = chosenAgent != 0;
+                removeAgentBtn.IsEnabled = session.CanWrite && chosenAgent != 0;
+                Refresh();
+            }
+
+            changeAgentBtn.Click += async (_, _) =>
+            {
+                var agents = agentCatalogue ??= await Task.Run(() =>
+                    backend.Data?.Agents.Count > 0 ? backend.Data.Agents : session.ReadAgents(Players()));
+                var picked = await PickerDialog.Show<AgentRecord>(this, Loc.S("Choose agent"),
+                    q => agents.Where(a => PickerSearch.Hit(q, a.DisplayName, a.UniqueId.ToString(Inv)))
+                        .Select(a => ($"{a.DisplayName} ({a.ClientCount})", a)).ToList());
+                if (picked is null) return;
+                chosenAgent = picked.Address;
+                UpdateAgentButtons(picked.DisplayName);
+            };
+            removeAgentBtn.Click += (_, _) =>
+            {
+                chosenAgent = 0;
+                UpdateAgentButtons(Loc.S("None"));
+            };
+
+            checks.Add(() => chosenAgent != agentBefore);
+            var agentControl = new StackPanel
+            {
+                Spacing = 3,
+                Children =
+                {
+                    agentLink,
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 4,
+                        Children = { changeAgentBtn, removeAgentBtn },
+                    },
+                },
+            };
+            Row("Agent", agentControl);
+        }
+
         var bodyType = Choice("Body Type", PlayerField.BodyType, InformationLabels.BodyTypes);
         var hairColour = Choice("Hair Colour", PlayerField.HairColour, InformationLabels.HairColours);
         var hairLength = Choice("Hair Length", PlayerField.HairLength, InformationLabels.HairLengths);
@@ -302,9 +380,9 @@ public sealed partial class MainWindow
             string retirementDate;
             try
             {
-                var plans = retirements.ReadAll();
                 uint person = retirements.PersonId(player);
-                retirementDate = plans.TryGetValue(person, out var plan) ? plan.Date is { } retires ? DateSetting.Format(retires) : Loc.S("Unknown") : Loc.S("None");
+                var plan = retirements.ReadForPerson(person);
+                retirementDate = plan is not null ? plan.Date is { } retires ? DateSetting.Format(retires) : Loc.S("Unknown") : Loc.S("None");
             }
             catch (Exception ex) when (ex is StaleObjectException or Fm27Editor.Core.Memory.MemoryAccessException)
             {
@@ -344,12 +422,26 @@ public sealed partial class MainWindow
                 writes.Add(() => session.Origin.SetNationality(player, oldNation.Address, nation));
             if (chosenCity is { } pickedCity && pickedCity.Address != cityBefore && cities.Read(pickedCity.Address) is { } newCity)
                 writes.Add(() => session.Origin.SetCity(player, cityBefore, newCity));
+            if (chosenAgent != agentBefore)
+            {
+                ulong targetAgent = chosenAgent;
+                writes.Add(() =>
+                {
+                    var plan = session.PlanPlayerAgentChange(player, targetAgent);
+                    session.ApplyPlayerAgentChange(plan);
+                });
+            }
             if (retired() is { } ret && ret != (statuses.InternationalRetirement is not null))
                 writes.Add(ret ? () => session.AddInternationalRetirement(player, statuses)
                                : () => new RelationshipWriter(session.Memory, session.Profile, session.Game.ModuleBase).Remove(player, statuses.InternationalRetirement!));
             try
             {
                 backend.Edits.Execute("Player", player.DisplayName, "Page save", () => { foreach (var w in writes) w(); });
+                if (chosenAgent != agentBefore)
+                {
+                    agentBefore = chosenAgent;
+                    agentCatalogue = null;
+                }
                 status.Text = Loc.S("Saved information. Continue in FM to see updates.");
                 // The nationality lives on the player record; reload it so the next write checks against the new nation.
                 if ((chosenNation?.Address ?? 0) != (player.Nationality?.Address ?? 0) && backend.Players.Reload(player.Address) is { } fresh) { fresh.GameDate = backend.GameDate; selected = fresh; ReplaceRow(fresh); }

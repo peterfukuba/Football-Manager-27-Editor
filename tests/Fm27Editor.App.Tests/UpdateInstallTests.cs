@@ -12,9 +12,9 @@ public sealed class UpdateInstallTests
 {
     const string Release130 = """
         {"tag_name":"v1.3.0","assets":[
-          {"name":"Fm27Editor.exe","browser_download_url":"https://github.com/Jackhamerp24/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.exe"},
-          {"name":"Fm27Editor.Tools.exe","browser_download_url":"https://github.com/Jackhamerp24/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.Tools.exe"},
-          {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/Jackhamerp24/Football-Manager-27-Editor/releases/download/v1.3.0/SHA256SUMS.txt"}]}
+          {"name":"Fm27Editor.exe","browser_download_url":"https://github.com/peterfukuba/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.exe"},
+          {"name":"Fm27Editor.Tools.exe","browser_download_url":"https://github.com/peterfukuba/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.Tools.exe"},
+          {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/peterfukuba/Football-Manager-27-Editor/releases/download/v1.3.0/SHA256SUMS.txt"}]}
         """;
 
     const string Sums130 =
@@ -29,7 +29,7 @@ public sealed class UpdateInstallTests
         var r = Read(Release130, "1.2.0");
         Assert.NotNull(r);
         Assert.Equal("v1.3.0", r.Tag);
-        Assert.Equal("https://github.com/Jackhamerp24/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.exe", r.AssetUrl);
+        Assert.Equal("https://github.com/peterfukuba/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.exe", r.AssetUrl);
         Assert.EndsWith("/v1.3.0/SHA256SUMS.txt", r.ChecksumsUrl);
     }
 
@@ -44,7 +44,7 @@ public sealed class UpdateInstallTests
     public void A_release_without_the_checksum_file_or_with_a_foreign_download_is_not_offered()
     {
         Assert.Null(Read(Release130.Replace("\"SHA256SUMS.txt\"", "\"notes.txt\""), "1.2.0"));
-        Assert.Null(Read(Release130.Replace("https://github.com/Jackhamerp24/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.exe",
+        Assert.Null(Read(Release130.Replace("https://github.com/peterfukuba/Football-Manager-27-Editor/releases/download/v1.3.0/Fm27Editor.exe",
             "https://example.com/Fm27Editor.exe"), "1.2.0"));
     }
 

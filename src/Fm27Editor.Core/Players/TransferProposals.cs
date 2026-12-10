@@ -68,7 +68,7 @@ public sealed record ClubTransferOffer(TransferProposal Proposal, string? Person
 
 public sealed class TransferProposalReader(IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
 {
-    const int MaxIds = 100, MaxOffers = 100_000, MaxName = 200;
+    const int MaxIds = 100, MaxOffers = 500_000, MaxName = 200;
 
     /// <summary>FMRTE 27 lists status 8, 10, 12 and 19 and hides 2 (rejected), 3 (cancelled), 15 and 20 (completed).</summary>
     public static bool ShownByFmrte(int status) => status is not (2 or 3 or 15 or 20);

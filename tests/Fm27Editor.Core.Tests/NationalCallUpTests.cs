@@ -80,4 +80,80 @@ public class NationalCallUpTests
         Assert.Throws<StaleObjectException>(() => Writer().Swap(Load(TestWorld.Mainoo), callUps[TestWorld.Mainoo], Load(TestWorld.Yamal), callUps[TestWorld.Yamal]));
         Assert.Throws<InvalidOperationException>(() => Writer().Swap(Load(TestWorld.Mainoo), null, Load(TestWorld.Yamal), null));
     }
+
+    [Fact]
+    public void Lists_national_squads_including_empty_ones_and_ignores_clubs()
+    {
+        // Make England temporarily empty (se == sb) to confirm empty national squads remain selectable.
+        Assert.True(_w.Memory.TryWrite(England + 0x40, BitConverter.GetBytes(EnglandSquad)));
+
+        var teams = Reader().Teams();
+        Assert.Equal(2, teams.Count);
+        var pt = Assert.Single(teams, t => t.Team == Portugal);
+        Assert.Equal((PortugalFootball, 2, 2), (pt.NationFootball, pt.Count, pt.Capacity));
+        var en = Assert.Single(teams, t => t.Team == England);
+        Assert.Equal((EnglandFootball, 0, 1), (en.NationFootball, en.Count, en.Capacity));
+        Assert.True(en.HasRoom);
+        Assert.False(pt.HasRoom);
+    }
+
+    [Fact]
+    public void CallUp_appends_in_place_when_capacity_allows_and_allocates_when_full()
+    {
+        const ulong uncalled = 0x1000_3000, newBuf = 0x5004_0000;
+        _w.Memory.Map(uncalled, 0x10);
+        Assert.True(_w.Memory.TryWrite(uncalled, BitConverter.GetBytes(TestWorld.ModuleBase + TestWorld.PlayerVtable)));
+        var vieira = new PlayerRecord
+        {
+            Address = uncalled, VtableRva = TestWorld.PlayerVtable, CurrentAbility = 1, PotentialAbility = 1, HomeReputation = 0, CurrentReputation = 0,
+            WorldReputation = 0, Height = 0, RawAttributes = new byte[64], AttributeScale = 5, Positions = new byte[14], Personality = new byte[8],
+        };
+
+        // Portugal starts full (count == capacity == 2), so CallUp allocates a larger buffer and updates begin/end/capacity.
+        var pt = Assert.Single(Reader().Teams(), t => t.Team == Portugal);
+        ulong Alloc(int bytes) { _w.Memory.Map(newBuf, bytes); return newBuf; }
+        Writer().CallUp(vieira, pt, Alloc);
+
+        var afterAlloc = Reader().All();
+        Assert.True(afterAlloc.TryGetValue(uncalled, out var vieiraCallUp));
+        Assert.Equal((Portugal, PortugalFootball, newBuf + 16), (vieiraCallUp!.Team, vieiraCallUp.NationFootball, vieiraCallUp.Slot));
+        var ptAfter = Assert.Single(Reader().Teams(), t => t.Team == Portugal);
+        Assert.Equal(3, ptAfter.Count);
+        Assert.True(ptAfter.Capacity >= 3);
+        Assert.True(ptAfter.HasRoom);
+
+        // Now append another uncalled player in-place without invoking allocator.
+        const ulong uncalled2 = 0x1000_4000;
+        _w.Memory.Map(uncalled2, 0x10);
+        Assert.True(_w.Memory.TryWrite(uncalled2, BitConverter.GetBytes(TestWorld.ModuleBase + TestWorld.PlayerVtable)));
+        var silva = new PlayerRecord
+        {
+            Address = uncalled2, VtableRva = TestWorld.PlayerVtable, CurrentAbility = 1, PotentialAbility = 1, HomeReputation = 0, CurrentReputation = 0,
+            WorldReputation = 0, Height = 0, RawAttributes = new byte[64], AttributeScale = 5, Positions = new byte[14], Personality = new byte[8],
+        };
+        Writer().CallUp(silva, ptAfter, _ => throw new InvalidOperationException("Should append in place"));
+
+        Assert.Equal(Portugal, Reader().All()[uncalled2].Team);
+        Assert.Equal(4, Assert.Single(Reader().Teams(), t => t.Team == Portugal).Count);
+        Assert.Throws<InvalidOperationException>(() => Writer().CallUp(silva, Assert.Single(Reader().Teams(), t => t.Team == Portugal), null));
+        Assert.Throws<StaleObjectException>(() => Writer().CallUp(Load(TestWorld.Yamal), pt, Alloc));
+    }
+
+    [Fact]
+    public void Remove_shifts_remaining_players_and_shrinks_end_pointer()
+    {
+        var callUps = Reader().All();
+        var mainoo = Load(TestWorld.Mainoo);
+        Writer().Remove(mainoo, callUps[TestWorld.Mainoo]);
+
+        var after = Reader().All();
+        Assert.False(after.ContainsKey(TestWorld.Mainoo));
+        Assert.Equal(0x9999_0000UL, BitConverter.ToUInt64(_w.Bytes(PortugalSquad, 8)));
+        Assert.Equal(0UL, BitConverter.ToUInt64(_w.Bytes(PortugalSquad + 8, 8)));
+        var pt = Assert.Single(Reader().Teams(), t => t.Team == Portugal);
+        Assert.Equal((1, 2), (pt.Count, pt.Capacity));
+
+        // Removing again with the stale call-up snapshot throws StaleObjectException.
+        Assert.Throws<StaleObjectException>(() => Writer().Remove(mainoo, callUps[TestWorld.Mainoo]));
+    }
 }

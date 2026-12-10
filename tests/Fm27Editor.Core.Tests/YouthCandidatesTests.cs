@@ -211,6 +211,38 @@ public class YouthCandidatesTests
     }
 
     [Fact]
+    public void SetDateOfBirth_and_SetNationality_write_and_validate_targets()
+    {
+        // Map a second valid nation object and a non-nation object.
+        var nat = _profile.Nation!;
+        ulong newNation = 0x6000_8500;
+        var natMem = _memory.Map(newNation, 0x40);
+        TestWorld.Set64(natMem, 0, Module + nat.VtableRva);
+        ulong engName = 0x6000_8600;
+        _memory.MapString(engName, "England");
+        TestWorld.Set64(natMem, nat.Name, engName);
+
+        ulong badNation = 0x6000_8700;
+        TestWorld.Set64(_memory.Map(badNation, 0x40), 0, Module + 0x1234);
+
+        var nguyen = Reader().ReadForClub(Manager, ManUtd).Single(c => c.LastName == "Nguyen");
+        var writer = Writer();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => writer.SetDateOfBirth(nguyen, new DateOnly(1700, 1, 1)));
+        Assert.Throws<ArgumentException>(() => writer.SetNationality(nguyen, 0));
+        Assert.Throws<InvalidOperationException>(() => writer.SetNationality(nguyen, badNation));
+
+        var newDob = new DateOnly(2011, 4, 15);
+        writer.SetDateOfBirth(nguyen, newDob);
+        writer.SetNationality(nguyen, newNation);
+
+        var fresh = Reader().ReadForClub(Manager, ManUtd).Single(c => c.LastName == "Nguyen");
+        Assert.Equal(newDob, fresh.DateOfBirth);
+        Assert.Equal(newNation, fresh.NationalityAddress);
+        Assert.Equal("England", fresh.NationalityName);
+    }
+
+    [Fact]
     public void Stale_snapshots_refuse_the_write_and_write_nothing()
     {
         var nguyen = Reader().ReadForClub(Manager, ManUtd).Single(c => c.LastName == "Nguyen");

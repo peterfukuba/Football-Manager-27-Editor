@@ -12,7 +12,7 @@ namespace Fm27Editor.Core.Players;
 /// </summary>
 public sealed class FutureTransferRemover(IProcessMemory memory, OffsetProfile profile, ulong moduleBase)
 {
-    const int MaxOffers = 100_000, MaxPlayerOffers = 100;
+    const int MaxOffers = 500_000, MaxPlayerOffers = 100;
 
     public sealed record Plan(PlayerRecord Player, FutureTransfer Transfer, IReadOnlyList<PlannedWrite> Guards, IReadOnlyList<PlannedWrite> Writes);
 

@@ -173,4 +173,72 @@ public static class CurrencySetting
         string digits = Math.Abs(value).ToString("N0", CultureInfo.InvariantCulture);
         return (value < 0 ? "-" : "") + Current.Symbol + digits;
     }
+
+    /// <summary>Whole displayed units with invariant grouping, without currency symbol, for editable inputs.</summary>
+    public static string FormatEditable(long pounds)
+    {
+        decimal value = ToDisplay(pounds);
+        string digits = Math.Abs(value).ToString("N0", CultureInfo.InvariantCulture);
+        return (value < 0 ? "-" : "") + digits;
+    }
+
+    /// <summary>
+    /// Parses a user-entered money amount (supporting grouping dots/commas/spaces and currency symbols/codes)
+    /// and converts it from <see cref="Current"/> back to pounds. Preserves <paramref name="originalPounds"/> when
+    /// the entered display value matches what <see cref="ToDisplay"/> shows.
+    /// </summary>
+    public static bool TryParseDisplay(string? text, out long pounds, long? originalPounds = null, bool allowNone = false)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            if (allowNone) { pounds = -1; return true; }
+            pounds = 0;
+            return false;
+        }
+
+        string s = text.Trim();
+        bool negative = false;
+        if (s.StartsWith('-')) { negative = true; s = s[1..].TrimStart(); }
+        else if (s.StartsWith('+')) { s = s[1..].TrimStart(); }
+
+        if (Current.Symbol.Length > 0 && s.StartsWith(Current.Symbol, StringComparison.OrdinalIgnoreCase))
+            s = s[Current.Symbol.Length..].TrimStart();
+        else if (s.StartsWith(Current.Code, StringComparison.OrdinalIgnoreCase))
+            s = s[Current.Code.Length..].TrimStart();
+
+        foreach (var sym in new[] { "£", "€", "$", "₫", "¥", "KD" })
+        {
+            if (s.StartsWith(sym, StringComparison.OrdinalIgnoreCase))
+            {
+                s = s[sym.Length..].TrimStart();
+                break;
+            }
+        }
+
+        if (s.StartsWith('-')) { negative = true; s = s[1..].TrimStart(); }
+        else if (s.StartsWith('+')) { s = s[1..].TrimStart(); }
+
+        if (Current.Symbol.Length > 0 && s.EndsWith(Current.Symbol, StringComparison.OrdinalIgnoreCase))
+            s = s[..^Current.Symbol.Length].TrimEnd();
+        else if (s.EndsWith(Current.Code, StringComparison.OrdinalIgnoreCase))
+            s = s[..^Current.Code.Length].TrimEnd();
+
+        var digits = new System.Text.StringBuilder(s.Length);
+        foreach (char c in s)
+        {
+            if (char.IsAsciiDigit(c)) digits.Append(c);
+            else if (c is '.' or ',' or ' ' or '\u00A0' or '\'') continue;
+            else { pounds = 0; return false; }
+        }
+
+        if (digits.Length == 0 || !decimal.TryParse(digits.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out decimal display))
+        {
+            pounds = 0;
+            return false;
+        }
+
+        if (negative) display = -display;
+        pounds = originalPounds is { } orig ? FromDisplay(display, orig) : FromDisplay(display);
+        return true;
+    }
 }

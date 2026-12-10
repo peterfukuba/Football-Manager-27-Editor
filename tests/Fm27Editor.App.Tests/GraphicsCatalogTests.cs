@@ -111,4 +111,48 @@ public sealed class GraphicsCatalogTests
             Assert.Equal(19, flagImg.Width); // Round(14 * 25/18) = 19
         });
     }
+
+    [Fact]
+    public unsafe void AutoCrop_ReturnsNon32BppBitmapUnchanged()
+    {
+        var wb = new WriteableBitmap(new PixelSize(16, 16), new Vector(96, 96), PixelFormat.Rgb565, AlphaFormat.Opaque);
+        using (var fb = wb.Lock())
+        {
+            byte* p = (byte*)fb.Address;
+            if (p != null) p[0] = 0xFF;
+        }
+        var result = GraphicsCatalog.AutoCrop(wb);
+        Assert.Same(wb, result);
+        wb.Dispose();
+    }
+
+    [Fact]
+    public void Image_SkipsCorruptFileWithoutThrowing()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "fm27-corrupt-gfx-" + Guid.NewGuid().ToString("N"));
+        string logos = Path.Combine(root, "logos");
+        Directory.CreateDirectory(logos);
+        try
+        {
+            File.WriteAllText(Path.Combine(logos, "config.xml"), """
+                <record><list id="maps">
+                  <record from="corrupt" to="graphics/pictures/club/777777/logo"/>
+                </list></record>
+                """);
+            File.WriteAllBytes(Path.Combine(logos, "corrupt.png"), [0x89, 0x50, 0x4E, 0x47, 0x00, 0x01, 0x02]);
+
+            Fm27Editor.App.Tests.AvaloniaTestThread.Run(() =>
+            {
+                var catalog = new GraphicsCatalog();
+                var scanTask = Task.Run(() => GraphicsIndex.Scan(root));
+                var idx = scanTask.GetAwaiter().GetResult();
+                var field = typeof(GraphicsCatalog).GetField("index", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+                field.SetValue(catalog, idx);
+                var img = catalog.Image("club", 777777, 26);
+                Assert.False(img.IsVisible);
+                Assert.Null(img.Source);
+            });
+        }
+        finally { Directory.Delete(root, true); }
+    }
 }

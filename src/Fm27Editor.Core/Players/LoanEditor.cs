@@ -10,11 +10,12 @@ namespace Fm27Editor.Core.Players;
 /// -1 for "not agreed" exactly as FMRTE shows £0 in that case.
 /// </summary>
 public sealed record LoanTerms(int Wage, DateOnly? Started, DateOnly? Expires, DateOnly? Signed,
-    int AgreedPrice, int BuyBackFee, int MonthlyFee, int UnusedMonthlyFee);
+    int AgreedPrice, int BuyBackFee, int MonthlyFee, int UnusedMonthlyFee,
+    bool CanBeRecalled = false, bool PlaysInCupMatches = false, int? PurchaseAfterMatches = null);
 
 /// <summary>
 /// One player's active loan with the object identities a guarded write needs. <see cref="Snapshot"/> is the whole
-/// 0xD4-byte loan contract as read, so a write can refuse when any byte changed.
+/// loan contract as read (0x100 bytes when mapped, or 0xD4 compact), so a write can refuse when any byte changed.
 /// </summary>
 public sealed record ActiveLoan(PlayerRecord Player, ulong ContractAddress, ulong HolderSlot, ulong Holder,
     ulong LoanContractAddress, ulong BorrowingTeam, ulong ParentTeam, LoanTerms Terms, string Snapshot);
@@ -22,7 +23,8 @@ public sealed record ActiveLoan(PlayerRecord Player, ulong ContractAddress, ulon
 /// <summary>Fields to write; null means "leave alone".</summary>
 public sealed record LoanTermsEdit(int? Wage = null, DateOnly? Started = null, DateOnly? Expires = null,
     DateOnly? Signed = null, int? AgreedPrice = null, int? BuyBackFee = null, int? MonthlyFee = null,
-    int? UnusedMonthlyFee = null);
+    int? UnusedMonthlyFee = null, bool? CanBeRecalled = null, bool? PlaysInCupMatches = null,
+    int? PurchaseAfterMatches = null, bool ClearPurchaseAfterMatches = false);
 
 /// <summary>What a recall will change. Nothing is written until <see cref="LoanEditor.ApplyRecall"/>.</summary>
 public sealed record LoanRecallPlan(PlayerRecord Player, ulong ParentTeam, ulong BorrowingTeam, int SquadIndex,
@@ -52,7 +54,7 @@ public sealed class LoanEditor(IProcessMemory memory, OffsetProfile profile, ulo
     /// <summary>Signed date of the loan contract; the other dates come from the profile.</summary>
     public const int SignedDate = 0x4C;
     public const int AgreedPrice = 0xC0, BuyBackFee = 0xC8, PlayingMonthlyFee = 0xCC, UnusedMonthlyFee = 0xD0;
-    const int SnapshotSize = 0xD4, MaxSquad = 200;
+    const int CompactSnapshotSize = 0xD4, FullSnapshotSize = LoanCreator.ContractSize, MaxSquad = 200;
 
     ContractOffsets C => profile.Contract ?? throw new InvalidOperationException("Profile has no contract offsets");
     TeamOffsets T => profile.Team ?? throw new InvalidOperationException("Profile has no team offsets");
@@ -71,14 +73,25 @@ public sealed class LoanEditor(IProcessMemory memory, OffsetProfile profile, ulo
         if (!Q(slot, out var holder) || holder == 0) return null;
         if (!Q(holder, out var loan) || loan == 0) return null;
         if (!Q(loan, out var loanVtable) || loanVtable != moduleBase + f.LoanContractVtable) return null;
-        var bytes = new byte[SnapshotSize];
-        if (!memory.TryRead(loan, bytes)) return null;
+        var bytes = new byte[FullSnapshotSize];
+        if (!memory.TryRead(loan, bytes))
+        {
+            bytes = new byte[CompactSnapshotSize];
+            if (!memory.TryRead(loan, bytes)) return null;
+        }
         int wage = BitConverter.ToInt32(bytes, f.Wage);
+        int flags = BitConverter.ToInt32(bytes, LoanCreator.Flags);
+        bool canBeRecalled = (flags & LoanCreator.CanBeRecalledFlag) != 0;
+        bool playsInCup = (flags & LoanCreator.PlaysInCupMatches) != 0;
+        int? purchaseAfterMatches = bytes.Length >= FullSnapshotSize && bytes[LoanCreator.PurchaseAfterMatchesByte] is >= 1 and <= 100
+            ? bytes[LoanCreator.PurchaseAfterMatchesByte]
+            : null;
         return new ActiveLoan(player, contract, slot, holder, loan, borrowing, parent,
             new LoanTerms(wage, FutureTransferReader.DateAt(bytes, f.Started), FutureTransferReader.DateAt(bytes, f.Expires),
                 FutureTransferReader.DateAt(bytes, SignedDate),
                 BitConverter.ToInt32(bytes, AgreedPrice), BitConverter.ToInt32(bytes, BuyBackFee),
-                BitConverter.ToInt32(bytes, PlayingMonthlyFee), BitConverter.ToInt32(bytes, UnusedMonthlyFee)),
+                BitConverter.ToInt32(bytes, PlayingMonthlyFee), BitConverter.ToInt32(bytes, UnusedMonthlyFee),
+                canBeRecalled, playsInCup, purchaseAfterMatches),
             Convert.ToHexString(bytes));
     }
 
@@ -94,9 +107,12 @@ public sealed class LoanEditor(IProcessMemory memory, OffsetProfile profile, ulo
             if (money is { } m && m < -1) throw new ArgumentOutOfRangeException(nameof(edit), "Money cannot be below -1 (none)");
         if (edit.Started is { } started && edit.Expires is { } expires && expires < started)
             throw new ArgumentOutOfRangeException(nameof(edit), "The loan cannot end before it starts");
+        if (edit.PurchaseAfterMatches is { } pam && (pam < 1 || pam > 100))
+            throw new ArgumentOutOfRangeException(nameof(edit), "Purchase after matches must be 1 to 100");
 
         var before = Convert.FromHexString(loan.Snapshot);
-        if (before.Length != SnapshotSize) throw new InvalidOperationException("The loan snapshot has the wrong size");
+        if (before.Length is not (CompactSnapshotSize or FullSnapshotSize))
+            throw new InvalidOperationException("The loan snapshot has the wrong size");
         var writes = new List<PlannedWrite>();
         void Add(int offset, byte[] value, string field)
         {
@@ -111,7 +127,13 @@ public sealed class LoanEditor(IProcessMemory memory, OffsetProfile profile, ulo
             Add(offset, bytes, field);
         }
 
-        if (edit.Wage is { } w) Add(f.Wage, BitConverter.GetBytes(w), "loan wage");
+        if (edit.Wage is { } w)
+        {
+            var wageBytes = BitConverter.GetBytes(w);
+            Add(f.Wage, wageBytes, "loan wage");
+            if (before.Length >= FullSnapshotSize)
+                Add(LoanCreator.WageCopy, wageBytes, "loan wage copy");
+        }
         if (edit.Started is { } s) AddDate(f.Started, s, "loan start date");
         if (edit.Expires is { } e) AddDate(f.Expires, e, "loan expiry date");
         if (edit.Signed is { } g) AddDate(SignedDate, g, "loan signing date");
@@ -119,6 +141,29 @@ public sealed class LoanEditor(IProcessMemory memory, OffsetProfile profile, ulo
         if (edit.BuyBackFee is { } bb) Add(BuyBackFee, BitConverter.GetBytes(bb), "loan buy-back fee");
         if (edit.MonthlyFee is { } mf) Add(PlayingMonthlyFee, BitConverter.GetBytes(mf), "loan playing monthly fee");
         if (edit.UnusedMonthlyFee is { } uf) Add(UnusedMonthlyFee, BitConverter.GetBytes(uf), "loan unused monthly fee");
+
+        if (edit.CanBeRecalled is not null || edit.PlaysInCupMatches is not null)
+        {
+            int flags = BitConverter.ToInt32(before, LoanCreator.Flags);
+            if (edit.CanBeRecalled is { } recall)
+                flags = recall ? flags | LoanCreator.CanBeRecalledFlag : flags & ~LoanCreator.CanBeRecalledFlag;
+            if (edit.PlaysInCupMatches is { } cup)
+                flags = cup ? flags | LoanCreator.PlaysInCupMatches : flags & ~LoanCreator.PlaysInCupMatches;
+            Add(LoanCreator.Flags, BitConverter.GetBytes(flags), "loan flags");
+        }
+
+        if (edit.ClearPurchaseAfterMatches)
+        {
+            if (before.Length < FullSnapshotSize)
+                throw new InvalidOperationException("Loan contract snapshot is too short to clear purchase-after-matches");
+            Add(LoanCreator.PurchaseAfterMatchesByte, [0xFE], "loan purchase after matches");
+        }
+        else if (edit.PurchaseAfterMatches is { } matches)
+        {
+            if (before.Length < FullSnapshotSize)
+                throw new InvalidOperationException("Loan contract snapshot is too short to edit purchase-after-matches");
+            Add(LoanCreator.PurchaseAfterMatchesByte, [(byte)matches], "loan purchase after matches");
+        }
 
         VerifyPointers(loan);
         FutureTransferTransaction.Apply(memory, [new(loan.LoanContractAddress, before, [], "loan contract")], writes);

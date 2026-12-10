@@ -15,8 +15,10 @@ internal sealed class StaffFilterPanel : UserControl
 {
     const string AllNationalities = "All Nationalities";
     const string AllJobs = "All Jobs";
+    const string AllBestRoles = "All best roles";
 
     sealed record JobChoice(short? Code, string Name) { public override string ToString() => Name; }
+    sealed record BestRoleChoice(StaffRole? Role, string Name) { public override string ToString() => Name; }
 
     readonly IReadOnlyList<StaffRecord> source;
     readonly DateOnly today;
@@ -31,6 +33,8 @@ internal sealed class StaffFilterPanel : UserControl
     readonly TextBox clubBox = new() { Watermark = Loc.S("Team"), Width = 320, HorizontalAlignment = HorizontalAlignment.Left };
     readonly ComboBox nationCombo = new() { Width = 320, MinWidth = 320, MaxWidth = 320, Height = 28, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Left };
     readonly ComboBox jobCombo = new() { Width = 320, MinWidth = 320, MaxWidth = 320, Height = 28, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Left };
+    readonly ComboBox bestRoleCombo = new() { Width = 246, MinWidth = 246, MaxWidth = 246, Height = 28, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Left };
+    readonly TextBox minBestRole = Num(Loc.S("Min"));
     readonly TextBox minAge = Num(Loc.S("Min")), maxAge = Num(Loc.S("Max"));
     readonly TextBox minCa = Num(Loc.S("Min")), maxCa = Num(Loc.S("Max"));
     readonly TextBox minPa = Num(Loc.S("Min")), maxPa = Num(Loc.S("Max"));
@@ -59,11 +63,27 @@ internal sealed class StaffFilterPanel : UserControl
             .Select(c => new JobChoice(c, Loc.S(StaffLabels.Job(c)))).Prepend(new JobChoice(null, Loc.S(AllJobs))).ToArray();
         jobCombo.ItemsSource = jobs;
         jobCombo.SelectedIndex = 0;
+        bestRoleCombo.SelectedIndex = 0;
+        minBestRole.Text = "";
         jobCombo.ItemTemplate = new FuncDataTemplate<JobChoice>((choice, _) => new TextBlock
         {
             Text = choice.Name, MaxWidth = 284, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
         });
         jobCombo.SelectionChanged += (_, _) => Raise();
+
+        var bestRoles = Enum.GetValues<StaffRole>()
+            .Select(r => new BestRoleChoice(r, Loc.S(StaffDetailsMassEdit.RoleLabel(r))))
+            .Prepend(new BestRoleChoice(null, Loc.S(AllBestRoles)))
+            .ToArray();
+        bestRoleCombo.ItemsSource = bestRoles;
+        bestRoleCombo.SelectedIndex = 0;
+        bestRoleCombo.ItemTemplate = new FuncDataTemplate<BestRoleChoice>((choice, _) => new TextBlock
+        {
+            Text = choice.Name, MaxWidth = 210, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+        });
+        bestRoleCombo.SelectionChanged += (_, _) => Raise();
+        minBestRole.TextChanged += (_, _) => Raise();
+        ToolTip.SetTip(minBestRole, Loc.S("Min best role rating"));
 
         foreach (var box in new[] { nameBox, clubBox, minAge, maxAge, minCa, maxCa, minPa, maxPa, minHome, maxHome, minCurrent, maxCurrent, minWorld, maxWorld })
             box.TextChanged += (_, _) => Raise();
@@ -103,6 +123,12 @@ internal sealed class StaffFilterPanel : UserControl
                 Field("TEAM", clubBox),
                 Field("NATIONALITY", nationCombo),
                 Field("JOB", jobCombo),
+                Field("BEST ROLE", new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    Children = { bestRoleCombo, minBestRole },
+                }),
             }
         };
 
@@ -330,6 +356,7 @@ internal sealed class StaffFilterPanel : UserControl
         if (!TryRange(minHome.Text, maxHome.Text, 0, 10000, out int? homeLo, out int? homeHi)) return null;
         if (!TryRange(minCurrent.Text, maxCurrent.Text, 0, 10000, out int? currentLo, out int? currentHi)) return null;
         if (!TryRange(minWorld.Text, maxWorld.Text, 0, 10000, out int? worldLo, out int? worldHi)) return null;
+        if (!TryParse(minBestRole.Text, out int? bestRoleMin) || bestRoleMin is < 1 or > 20) return null;
         foreach (var (kind, minBox, maxBox, _) in relationRows)
         {
             if (kind.SelectedIndex < 0) continue;
@@ -355,7 +382,9 @@ internal sealed class StaffFilterPanel : UserControl
             MinWorldReputation: worldLo,
             MaxWorldReputation: worldHi,
             Gender: selectedGender,
-            ExcludeWomenClubs: selectedGender == Fm27Editor.Core.Offsets.Gender.Men) { TrainingRanges = training };
+            ExcludeWomenClubs: selectedGender == Fm27Editor.Core.Offsets.Gender.Men,
+            BestRole: bestRoleCombo.SelectedItem is BestRoleChoice { Role: { } bestRole } ? bestRole : null,
+            MinBestRoleRating: bestRoleMin) { TrainingRanges = training };
     }
 
     public Fm27Editor.Core.Offsets.Gender? SelectedGender() => genderCombo.SelectedIndex switch
@@ -401,6 +430,7 @@ internal sealed class StaffFilterPanel : UserControl
         if (!string.IsNullOrWhiteSpace(clubBox.Text)) count++;
         if (nationCombo.SelectedIndex > 0) count++;
         if (jobCombo.SelectedIndex > 0) count++;
+        if (bestRoleCombo.SelectedIndex > 0 || !string.IsNullOrWhiteSpace(minBestRole.Text)) count++;
         foreach (var box in new[] { minAge, maxAge, minCa, maxCa, minPa, maxPa, minHome, maxHome, minCurrent, maxCurrent, minWorld, maxWorld })
             if (!string.IsNullOrWhiteSpace(box.Text)) count++;
         foreach (var (_, min, max) in attributeInputs)
@@ -437,6 +467,8 @@ internal sealed class StaffFilterPanel : UserControl
         clubBox.Text = "";
         nationCombo.SelectedIndex = 0;
         jobCombo.SelectedIndex = 0;
+        bestRoleCombo.SelectedIndex = 0;
+        minBestRole.Text = "";
         foreach (var box in new[] { minAge, maxAge, minCa, maxCa, minPa, maxPa, minHome, maxHome, minCurrent, maxCurrent, minWorld, maxWorld })
             box.Text = "";
         foreach (var (_, min, max) in attributeInputs) { min.Text = ""; max.Text = ""; }
@@ -445,7 +477,7 @@ internal sealed class StaffFilterPanel : UserControl
         relationStack.Children.Clear();
     }
 
-    static bool TryRange(string minText, string maxText, int min, int max, out int? lo, out int? hi)
+    static bool TryRange(string? minText, string? maxText, int min, int max, out int? lo, out int? hi)
     {
         lo = hi = null;
         if (!TryParse(minText, out lo) || !TryParse(maxText, out hi)) return false;

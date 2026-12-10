@@ -121,6 +121,7 @@ public class InMatchAbilityTests
     [Theory]
     [InlineData("27.1.0+2505117-steam")]
     [InlineData("27.1.0+2505117-gamepass")]
+    [InlineData("27.2.0+2531741-gamepass")]
     public void Windows_profile_reads_live_condition_from_active_replica_and_updates_active_slots(string build)
     {
         var profile = OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", build + ".json"));
@@ -152,6 +153,143 @@ public class InMatchAbilityTests
             Assert.Equal(1_000_000u, BinaryPrimitives.ReadUInt32LittleEndian(copies[replica, 1].AsSpan(im.LiveCondition!.Value)));
             Assert.Equal(18, copies[replica, 1][im.Morale!.Value]);
         }
+    }
+
+    [Fact]
+    public void GamePass_27_2_profile_uses_shifted_in_match_offsets_without_breaking_27_1()
+    {
+        var dir = Path.Combine(AppContext.BaseDirectory, "offsets");
+        var v271 = OffsetProfile.LoadFile(Path.Combine(dir, "27.1.1+2511875-gamepass.json"));
+        var v272 = OffsetProfile.LoadFile(Path.Combine(dir, "27.2.0+2531741-gamepass.json"));
+
+        Assert.NotNull(v271.InMatch);
+        Assert.Equal(0x1222, v271.InMatch.InitialCondition);
+        Assert.Equal(0x2168, v271.InMatch.Condition);
+        Assert.Equal(0x2214, v271.InMatch.LiveCondition);
+        Assert.Equal(0x123B, v271.InMatch.Morale);
+
+        Assert.NotNull(v272.InMatch);
+        Assert.Equal(0x123A, v272.InMatch.InitialCondition);
+        Assert.Equal(0x2178, v272.InMatch.Condition);
+        Assert.Equal(0x2224, v272.InMatch.LiveCondition);
+        Assert.Equal(0x1253, v272.InMatch.Morale);
+        Assert.Equal(0x480, v272.InMatch.PositionBase);
+        Assert.Equal(0x48F, v272.InMatch.AttributeBase);
+    }
+
+    [Fact]
+    public void Guards_abort_writes_when_live_condition_or_morale_values_are_out_of_range()
+    {
+        var profile = OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", "27.2.0+2531741-gamepass.json"));
+        var im = Assert.IsType<InMatchOffsets>(profile.InMatch);
+
+        // Out-of-range morale in ReadPlayers returns null instead of reporting garbage bytes.
+        var (readEditor, readPlayers, readCopies) = BuildWindowsFixture(profile, replicaCount: 2);
+        readCopies[1, 1][im.Morale!.Value] = 37;
+        var readMatch = Assert.Single(readEditor.FindFixtures(readPlayers));
+        Assert.Null(readEditor.ReadPlayers(readMatch)[1].Morale);
+
+        // InitialCondition == 0 aborts condition write with zero bytes modified.
+        var (initEditor, initPlayers, initCopies) = BuildWindowsFixture(profile, replicaCount: 2);
+        TestWorld.Set16(initCopies[1, 1], im.InitialCondition, 0);
+        var beforeInit = initCopies[1, 1].ToArray();
+        var initMatch = Assert.Single(initEditor.FindFixtures(initPlayers));
+        Assert.Throws<InvalidOperationException>(() =>
+            initEditor.Apply(initMatch, new HashSet<int> { 1 }, new(false, new Dictionary<PlayerAttribute, int>(), 100)));
+        Assert.Equal(beforeInit, initCopies[1, 1]);
+
+        // Condition == 1 (< 100) aborts condition write with zero bytes modified.
+        var (condEditor, condPlayers, condCopies) = BuildWindowsFixture(profile, replicaCount: 2);
+        TestWorld.Set16(condCopies[1, 1], im.Condition, 1);
+        var beforeCond = condCopies[1, 1].ToArray();
+        var condMatch = Assert.Single(condEditor.FindFixtures(condPlayers));
+        Assert.Throws<InvalidOperationException>(() =>
+            condEditor.Apply(condMatch, new HashSet<int> { 1 }, new(false, new Dictionary<PlayerAttribute, int>(), 100)));
+        Assert.Equal(beforeCond, condCopies[1, 1]);
+
+        // LiveCondition == 16 (< 10_000) when Condition > 0 aborts condition write with zero bytes modified.
+        var (liveEditor, livePlayers, liveCopies) = BuildWindowsFixture(profile, replicaCount: 2);
+        BinaryPrimitives.WriteUInt32LittleEndian(liveCopies[1, 1].AsSpan(im.LiveCondition!.Value), 16u);
+        var beforeLive = liveCopies[1, 1].ToArray();
+        var liveMatch = Assert.Single(liveEditor.FindFixtures(livePlayers));
+        Assert.Throws<InvalidOperationException>(() =>
+            liveEditor.Apply(liveMatch, new HashSet<int> { 1 }, new(false, new Dictionary<PlayerAttribute, int>(), 100)));
+        Assert.Equal(beforeLive, liveCopies[1, 1]);
+
+        // Morale > 20 aborts morale write with zero bytes modified.
+        var (moraleEditor, moralePlayers, moraleCopies) = BuildWindowsFixture(profile, replicaCount: 2);
+        moraleCopies[1, 1][im.Morale.Value] = 37;
+        var beforeMorale = moraleCopies[1, 1].ToArray();
+        var moraleMatch = Assert.Single(moraleEditor.FindFixtures(moralePlayers));
+        Assert.Throws<InvalidOperationException>(() =>
+            moraleEditor.Apply(moraleMatch, new HashSet<int> { 1 }, new(false, new Dictionary<PlayerAttribute, int>(), null, 20)));
+        Assert.Equal(beforeMorale, moraleCopies[1, 1]);
+    }
+
+    [Fact]
+    public void Code_probes_extract_unique_windows_in_match_condition_and_morale_offsets()
+    {
+        byte[] condCode = BuildConditionProbeBuffer(initOff: 0x123A, condOff: 0x2178, liveOff: 0x2224);
+        Assert.True(NewBuildDiscoverer.TryFindInMatchConditionOffsetsInCode(
+            condCode, 0x1000, out int init, out int cond, out int live, out uint condRva));
+        Assert.Equal(0x123A, init);
+        Assert.Equal(0x2178, cond);
+        Assert.Equal(0x2224, live);
+        Assert.True(condRva >= 0x1000);
+
+        // Duplicate sequence is rejected.
+        byte[] dupCond = [.. condCode, .. condCode];
+        Assert.False(NewBuildDiscoverer.TryFindInMatchConditionOffsetsInCode(
+            dupCond, 0x1000, out _, out _, out _, out _));
+
+        byte[] moraleCode = BuildMoraleProbeBuffer(moraleOff: 0x1253);
+        Assert.True(NewBuildDiscoverer.TryFindInMatchMoraleOffsetInCode(
+            moraleCode, 0x1000, out int morale, out uint moraleRva));
+        Assert.Equal(0x1253, morale);
+        Assert.True(moraleRva >= 0x1000);
+
+        byte[] dupMorale = [.. moraleCode, .. moraleCode];
+        Assert.False(NewBuildDiscoverer.TryFindInMatchMoraleOffsetInCode(
+            dupMorale, 0x1000, out _, out _));
+    }
+
+    static byte[] BuildConditionProbeBuffer(int initOff, int condOff, int liveOff)
+    {
+        var buf = new byte[180];
+        int p = 16;
+        // movsxd rax, dword ptr [rcx + liveOff]
+        buf[p++] = 0x48; buf[p++] = 0x63; buf[p++] = 0x81;
+        BitConverter.GetBytes(liveOff).CopyTo(buf, p); p += 4;
+        // imul rcx, rax, 0x68db8bad
+        buf[p++] = 0x48; buf[p++] = 0x69; buf[p++] = 0xC8;
+        buf[p++] = 0xAD; buf[p++] = 0x8B; buf[p++] = 0xDB; buf[p++] = 0x68;
+        p += 32;
+        // imul ecx, ecx, 0x64; mov [rsi + condOff], ecx
+        buf[p++] = 0x6B; buf[p++] = 0xC9; buf[p++] = 0x64;
+        buf[p++] = 0x89; buf[p++] = 0x8E;
+        BitConverter.GetBytes(condOff).CopyTo(buf, p); p += 4;
+        p += 64;
+        // movsx edx, word ptr [rsi + initOff]; imul edx, edx, 0x64; cmp edx, ecx; cmovl ecx, edx; mov [rsi + liveOff], ecx
+        buf[p++] = 0x0F; buf[p++] = 0xBF; buf[p++] = 0x96;
+        BitConverter.GetBytes(initOff).CopyTo(buf, p); p += 4;
+        buf[p++] = 0x6B; buf[p++] = 0xD2; buf[p++] = 0x64;
+        buf[p++] = 0x39; buf[p++] = 0xCA;
+        buf[p++] = 0x0F; buf[p++] = 0x4C; buf[p++] = 0xCA;
+        buf[p++] = 0x89; buf[p++] = 0x8E;
+        BitConverter.GetBytes(liveOff).CopyTo(buf, p);
+        return buf;
+    }
+
+    static byte[] BuildMoraleProbeBuffer(int moraleOff)
+    {
+        var buf = new byte[64];
+        int p = 8;
+        buf[p++] = 0x0F; buf[p++] = 0xB6; buf[p++] = 0x86;
+        BitConverter.GetBytes(moraleOff).CopyTo(buf, p); p += 4;
+        byte[] mid = [0x3C, 0x02, 0xB9, 0x01, 0x00, 0x00, 0x00, 0x0F, 0x4D, 0xC8, 0x80, 0xF9, 0x14, 0xBA, 0x14, 0x00, 0x00, 0x00, 0x0F, 0x4C, 0xD1, 0x88, 0x96];
+        mid.CopyTo(buf, p); p += mid.Length;
+        BitConverter.GetBytes(moraleOff).CopyTo(buf, p);
+        return buf;
     }
 
     static (InMatchAbility Editor, List<PlayerRecord> Players, byte[,][] Copies) BuildWindowsFixture(OffsetProfile profile, int replicaCount)

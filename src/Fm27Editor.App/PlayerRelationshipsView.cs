@@ -2,16 +2,64 @@ using System.Globalization;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Fm27Editor.Core.Players;
+using Fm27Editor.Core.Staff;
 
 namespace Fm27Editor.App;
 
+public sealed record RelationTarget(string Label, ulong Address)
+{
+    public override string ToString() => Label;
+}
+
+public static class RelationshipTargetBuilder
+{
+    public static IReadOnlyList<RelationTarget> BuildPersonTargets(
+        ulong ownerPersonAddress,
+        IEnumerable<StaffRecord> humanManagers,
+        IEnumerable<StaffRecord> staff,
+        IEnumerable<PlayerRecord> players,
+        Func<StaffRecord, ulong> staffPersonOf,
+        Func<PlayerRecord, ulong> playerPersonOf)
+    {
+        var list = new List<RelationTarget>();
+        var seen = new HashSet<ulong>();
+
+        foreach (var mgr in humanManagers)
+        {
+            ulong addr = staffPersonOf(mgr);
+            if (addr == 0 || addr == ownerPersonAddress || !seen.Add(addr)) continue;
+            string clubTag = mgr.Club is { } mc && !string.IsNullOrEmpty(mc.DisplayName) ? $" · {mc.DisplayName}" : "";
+            list.Add(new RelationTarget($"{mgr.DisplayName} ({Loc.S("You")}{clubTag})", addr));
+        }
+
+        foreach (var s in staff)
+        {
+            if (s.Gender == Fm27Editor.Core.Offsets.Gender.Women || s.Club?.Gender == Fm27Editor.Core.Offsets.Gender.Women) continue;
+            ulong addr = staffPersonOf(s);
+            if (addr == 0 || addr == ownerPersonAddress || !seen.Add(addr)) continue;
+            string job = StaffLabels.Job(s.JobCode);
+            string suffix = s.Club is { } sc && !string.IsNullOrEmpty(sc.DisplayName)
+                ? sc.DisplayName
+                : (!string.IsNullOrEmpty(job) ? Loc.S(job) : "");
+            string label = suffix.Length > 0 ? $"{s.DisplayName} ({suffix})" : s.DisplayName;
+            list.Add(new RelationTarget(label, addr));
+        }
+
+        foreach (var p in players)
+        {
+            if (p.Gender == Fm27Editor.Core.Offsets.Gender.Women || p.Club?.Gender == Fm27Editor.Core.Offsets.Gender.Women) continue;
+            ulong addr = playerPersonOf(p);
+            if (addr == 0 || addr == ownerPersonAddress || !seen.Add(addr)) continue;
+            string label = string.IsNullOrEmpty(p.ClubName) ? p.DisplayName : $"{p.DisplayName} ({p.ClubName})";
+            list.Add(new RelationTarget(label, addr));
+        }
+
+        return list;
+    }
+}
+
 public sealed partial class MainWindow
 {
-    sealed record RelationTarget(string Label, ulong Address)
-    {
-        public override string ToString() => Label;
-    }
-
     const byte PermanentFlag = 0x4F, CapsType = 0x68, YouthCapsType = 0x6B, OtherNationalityType = 0x09;
     static readonly string[] PersonRelationGroups = ["Favorite People", "Disliked People", "Favorite Clubs", "Disliked Clubs", RelationshipSplitView.OtherGroup];
 
@@ -122,20 +170,29 @@ public sealed partial class MainWindow
 
         // What a new row can point at, by the kind its type needs; built the first time a draft asks.
         var choices = new Dictionary<RelationTargetKind, IReadOnlyList<RelationTarget>>();
-        IReadOnlyList<RelationTarget> TargetChoices(RelationTargetKind kind)
+        async Task<IReadOnlyList<RelationTarget>> TargetChoicesAsync(RelationTargetKind kind)
         {
             if (choices.TryGetValue(kind, out var known)) return known;
             var session = backend.Session;
-            IEnumerable<RelationTarget> found = kind switch
+            var cachedData = backend.Data;
+            var allPlayers = Players();
+            ulong ownerPerson = session.Profile.Relations is { } rel ? player.At(rel.PlayerPerson) : player.Address;
+            var built = await Task.Run<IReadOnlyList<RelationTarget>>(() => kind switch
             {
                 RelationTargetKind.Nation => (nationCatalogue ??= session.Nations.LoadAll().Where(n => n.DisplayName.Length > 0).OrderBy(n => n.DisplayName, StringComparer.OrdinalIgnoreCase).ToList())
-                    .Select(n => new RelationTarget(n.Id is { } id ? $"{n.DisplayName} ({id})" : n.DisplayName, n.Address)),
-                RelationTargetKind.Club => (clubCache ??= session.LoadClubs(Players())).Where(c => c.Gender != Fm27Editor.Core.Offsets.Gender.Women).Select(c => new RelationTarget(c.DisplayName, c.Address)),
-                RelationTargetKind.Team => (clubCache ??= session.LoadClubs(Players())).Where(c => c.FirstTeam is not null && c.Gender != Fm27Editor.Core.Offsets.Gender.Women).Select(c => new RelationTarget(c.DisplayName, c.FirstTeam!.Address)),
-                RelationTargetKind.Person => Players().Where(p => p.Address != player.Address && p.Gender != Fm27Editor.Core.Offsets.Gender.Women && p.Club?.Gender != Fm27Editor.Core.Offsets.Gender.Women).Select(p => new RelationTarget($"{p.DisplayName} ({p.ClubName})", session.PersonOf(p))),
+                    .Select(n => new RelationTarget(n.Id is { } id ? $"{n.DisplayName} ({id})" : n.DisplayName, n.Address)).ToList(),
+                RelationTargetKind.Club => (clubCache ??= session.LoadClubs(allPlayers)).Where(c => c.Gender != Fm27Editor.Core.Offsets.Gender.Women).Select(c => new RelationTarget(c.DisplayName, c.Address)).ToList(),
+                RelationTargetKind.Team => (clubCache ??= session.LoadClubs(allPlayers)).Where(c => c.FirstTeam is not null && c.Gender != Fm27Editor.Core.Offsets.Gender.Women).Select(c => new RelationTarget(c.DisplayName, c.FirstTeam!.Address)).ToList(),
+                RelationTargetKind.Person => RelationshipTargetBuilder.BuildPersonTargets(
+                    ownerPerson,
+                    ReadCurrentHumanManagers(session).Concat(cachedData?.HumanManagers ?? []),
+                    cachedData?.Staff ?? session.Staff.LoadAll(),
+                    allPlayers,
+                    session.PersonOf,
+                    session.PersonOf),
                 _ => [],
-            };
-            return choices[kind] = found.ToList();
+            });
+            return choices[kind] = built;
         }
 
         // Add puts a draft row in the list; the type decides which lines of its form show. Nothing is written until Save.
@@ -193,7 +250,10 @@ public sealed partial class MainWindow
             targetButton.Click += async (_, _) =>
             {
                 if (d.Type is not { Target: not RelationTargetKind.None } type) return;
-                var options = TargetChoices(type.Target);
+                targetButton.IsEnabled = false;
+                IReadOnlyList<RelationTarget> options;
+                try { options = await TargetChoicesAsync(type.Target); }
+                finally { targetButton.IsEnabled = true; }
                 var chosen = await PickerDialog.Show<RelationTarget>(this, Loc.S(type.Name),
                     q => options.Where(t => Matches(t.Label, q)).Take(200).Select(t => (t.Label, t)).ToList());
                 if (chosen is null) return;

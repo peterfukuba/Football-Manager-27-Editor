@@ -272,19 +272,6 @@ public class CompetitionSquadRulesTests
             for (int i = 0; i < values.Length; i++) Q(data + (ulong)(i * 8), values[i]);
             Q(header, data); Q(header + 8, data + (ulong)(values.Length * 8));
         }
-        ulong Primitive(int value) { ulong node = Allocate(); I(node + 8, value); return node; }
-        ulong DictionaryNode(params (string Key, ulong Value)[] entries)
-        {
-            ulong node = Allocate(), header = Allocate(), data = Allocate();
-            Q(node + 8, header); Q(header, data); Q(header + 8, data + (ulong)(entries.Length * 16));
-            for (int i = 0; i < entries.Length; i++)
-            {
-                Put(data + (ulong)(i * 16), Encoding.ASCII.GetBytes(entries[i].Key));
-                Q(data + (ulong)(i * 16 + 8), entries[i].Value);
-            }
-            return node;
-        }
-        ulong ListNode(params ulong[] entries) { ulong node = Allocate(), header = Allocate(); Q(node + 8, header); Vector(header, entries); return node; }
 
         ulong compAddr = Allocate(), holder = Allocate(), common = Allocate(), groups = Allocate(), group = Allocate();
         ulong primaryHolder = Allocate(), primary = Allocate();
@@ -459,5 +446,26 @@ public class CompetitionSquadRulesTests
         Assert.Equal(33, snapshot.MaximumSquadSize);
         Assert.Equal([12], snapshot.AlsoAppliesTo);
         Assert.Equal(44, access.ReadRule(leagueOne, 9, null, [pl, championship, leagueOne])!.MaximumSquadSize);
+    }
+
+    [Fact]
+    public void ReadRules_batches_rule_codes_and_matches_single_reads()
+    {
+        var f = new RuntimeRulesFixture();
+        f.LinkNation();
+        var access = f.Access;
+        var competition = RuntimeRulesFixture.Record;
+
+        var single09 = access.ReadRule(competition, 0x09, null, [competition])!;
+        var single92 = access.ReadRule(competition, 0x92, null, [competition])!;
+        var batch = access.ReadRules(competition, [0x09, 0x92, 0xDEAD], [competition]);
+
+        Assert.Equal(2, batch.Count);
+        Assert.Equal(single09.MaximumSquadSize, batch[0x09].MaximumSquadSize);
+        Assert.Equal(single09.Addresses, batch[0x09].Addresses);
+        Assert.Equal(single09.AlsoAppliesTo, batch[0x09].AlsoAppliesTo);
+        Assert.Equal(single92.MaximumSquadSize, batch[0x92].MaximumSquadSize);
+        Assert.Equal(single92.Addresses, batch[0x92].Addresses);
+        Assert.Equal(single92.IsMinimum, batch[0x92].IsMinimum);
     }
 }

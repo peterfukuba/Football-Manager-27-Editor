@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     /// </summary>
     void StartSaveWatcher()
     {
-        saveWatcher.Tick += (_, _) => CheckForNewSave();
+        saveWatcher.Tick += (_, _) => _ = CheckForNewSaveAsync();
         saveWatcher.Start();
     }
 
@@ -70,6 +70,7 @@ public sealed partial class MainWindow
     readonly TextBlock staleHeading = new() { FontSize = 18, FontWeight = Avalonia.Media.FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
     /// <summary>The editor connected to a game that had no save loaded yet; the first save to appear needs a Load Game as well.</summary>
     bool noSaveAtConnect;
+    bool saveCheckRunning;
 
     /// <summary>
     /// Covers the page below the tabs once the game holds another save. The tabs stay, but nothing can be opened or edited
@@ -103,37 +104,68 @@ public sealed partial class MainWindow
         catch { return false; }
     }
 
-    void CheckForNewSave()
+    async Task CheckForNewSaveAsync()
     {
+        if (saveCheckRunning) return;
         if (backend.State.Status != ConnectionStatus.Connected || busy) { watchedSave = null; emptyChecks = differentChecks = 0; return; }
-        // The game's own save-load count tells a load even when the new save happens to reuse the old addresses.
-        var loadState = backend.Session.LoadState;
-        loadState.Refresh();
-        if (!backend.SaveChanged && loadState.SaveChanged) { MarkSaveChanged("A save was loaded in the game"); return; }
-        if (!SaveIsLoaded())
+        saveCheckRunning = true;
+        try
         {
-            // Back at the start screen (or the game dropped its save): the player list is empty, so what the editor shows belongs
-            // to a save that is gone. Seen twice in a row, so a list emptied for a moment while the game processes a day is not it.
-            if (++emptyChecks >= 2 && watchedSave is not null && !backend.SaveChanged) MarkSaveChanged("The game has no save loaded");
-            return;
+            var currentSession = backend.Session;
+            var currentWatched = watchedSave;
+            bool saveChangedAlready = backend.SaveChanged;
+            bool needFirst = noSaveAtConnect;
+
+            var snapshot = await Task.Run(() =>
+            {
+                var loadState = currentSession.LoadState;
+                loadState.Refresh();
+                bool saveChangedByLoadState = !saveChangedAlready && loadState.SaveChanged;
+                if (saveChangedByLoadState) return (LoadChanged: true, Loaded: true, Date: (DateOnly?)null, First: (SaveFingerprint?)null, Read: (SaveFingerprint?)null, Holds: true);
+                bool loaded = SaveIsLoaded();
+                if (!loaded) return (LoadChanged: false, Loaded: false, Date: (DateOnly?)null, First: (SaveFingerprint?)null, Read: (SaveFingerprint?)null, Holds: true);
+                DateOnly? today = !saveChangedAlready ? backend.GameDate : null;
+                if (needFirst)
+                    return (LoadChanged: false, Loaded: true, Date: today, First: TakeFingerprint(), Read: (SaveFingerprint?)null, Holds: true);
+                if (currentWatched is not { } read)
+                    return (LoadChanged: false, Loaded: true, Date: today, First: (SaveFingerprint?)null, Read: TakeFingerprint(), Holds: true);
+                bool holds = saveChangedAlready || read.StillHolds(PlayerIdAt);
+                SaveFingerprint? replacement = holds ? read : (differentChecks + 1 >= 2 ? TakeFingerprint() : read);
+                return (LoadChanged: false, Loaded: true, Date: today, First: (SaveFingerprint?)null, Read: replacement, Holds: holds);
+            });
+
+            if (backend.State.Status != ConnectionStatus.Connected || busy) return;
+            if (snapshot.LoadChanged) { MarkSaveChanged("A save was loaded in the game"); return; }
+            if (!snapshot.Loaded)
+            {
+                // Back at the start screen (or the game dropped its save): the player list is empty, so what the editor shows belongs
+                // to a save that is gone. Seen twice in a row, so a list emptied for a moment while the game processes a day is not it.
+                if (++emptyChecks >= 2 && watchedSave is not null && !backend.SaveChanged) MarkSaveChanged("The game has no save loaded");
+                return;
+            }
+            emptyChecks = 0;
+            // The game moves on while the editor is open; keep the date in the status bar current (it was only set at Load Game).
+            if (!backend.SaveChanged && snapshot.Date is { } today) gameDateText.Text = today.ToString("dd MMM yyyy", Inv);
+            if (backend.SaveChanged) staleHeading.Text = Loc.S("A save was loaded in the game");   // the start screen was shown, a save is back
+            if (noSaveAtConnect)
+            {
+                if (snapshot.First is not { } first) return;
+                noSaveAtConnect = false; watchedSave = first;
+                MarkSaveChanged("A save was loaded in the game");
+                return;
+            }
+            if (watchedSave is null) { watchedSave = snapshot.Read; return; }
+            if (backend.SaveChanged || snapshot.Holds) { differentChecks = 0; return; }
+            if (++differentChecks < 2) return;
+            differentChecks = 0;
+            watchedSave = snapshot.Read;             // one reminder per change
+            MarkSaveChanged("A different save was loaded in the game");
         }
-        emptyChecks = 0;
-        // The game moves on while the editor is open; keep the date in the status bar current (it was only set at Load Game).
-        if (!backend.SaveChanged && backend.GameDate is { } today) gameDateText.Text = today.ToString("dd MMM yyyy", Inv);
-        if (backend.SaveChanged) staleHeading.Text = Loc.S("A save was loaded in the game");   // the start screen was shown, a save is back
-        if (noSaveAtConnect)
+        catch (Exception ex)
         {
-            if (TakeFingerprint() is not { } first) return;
-            noSaveAtConnect = false; watchedSave = first;
-            MarkSaveChanged("A save was loaded in the game");
-            return;
+            Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", "save watcher: " + ex);
         }
-        if (watchedSave is not { } read) { watchedSave = TakeFingerprint(); return; }
-        if (backend.SaveChanged || read.StillHolds(PlayerIdAt)) { differentChecks = 0; return; }
-        if (++differentChecks < 2) return;
-        differentChecks = 0;
-        watchedSave = TakeFingerprint();             // one reminder per change
-        MarkSaveChanged("A different save was loaded in the game");
+        finally { saveCheckRunning = false; }
     }
 
     void MarkSaveChanged(string heading)

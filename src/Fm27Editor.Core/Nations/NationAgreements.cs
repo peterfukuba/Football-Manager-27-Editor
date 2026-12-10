@@ -137,7 +137,7 @@ public sealed class NationAgreements(IProcessMemory memory, OffsetProfile profil
     List<AgreementRegion> ScannedRegions(uint regionVtable, IReadOnlyList<ulong>? candidates)
     {
         var byId = new Dictionary<int, AgreementRegion>();
-        candidates ??= HeapVtableScanner.Scan(memory, moduleBase + regionVtable).Select(m => m.Address).ToArray();
+        candidates ??= HeapVtableScanner.ScanReadable(memory, [moduleBase + regionVtable]).Select(m => m.Address).ToArray();
         foreach (ulong address in candidates)
             if (ReadRegion(address, requireReadable: true) is { } region) byId.TryAdd(region.Id, region);
         return byId.Values.OrderBy(r => r.Id).ToList();

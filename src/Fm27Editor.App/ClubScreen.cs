@@ -190,13 +190,20 @@ internal class ClubScreen(IScreenHost host, IClubPanels panels)
         panels.Reconnected();
     }
 
-    protected override IReadOnlyList<MainWindow.ClubPickerItem> Apply(IReadOnlyList<MainWindow.ClubPickerItem> rows, string foldedQuery)
+    sealed record ClubFilterState(Fm27Editor.Core.Offsets.Gender? Gender);
+
+    protected override object? CaptureFilterState() => new ClubFilterState(SelectedGender());
+
+    protected override IReadOnlyList<MainWindow.ClubPickerItem> Apply(IReadOnlyList<MainWindow.ClubPickerItem> rows, string foldedQuery, object? filterState)
     {
-        var gender = SelectedGender();
+        var gender = filterState is ClubFilterState s ? s.Gender : SelectedGender();
         if (foldedQuery.Length == 0 && gender is null) return rows;
         var keep = ClubCatalog.Filter(rows.Select(r => r.Club).ToList(), foldedQuery, gender).ToHashSet();
         return rows.Where(r => keep.Contains(r.Club)).ToList();
     }
+
+    protected override IReadOnlyList<MainWindow.ClubPickerItem> Apply(IReadOnlyList<MainWindow.ClubPickerItem> rows, string foldedQuery) =>
+        Apply(rows, foldedQuery, CaptureFilterState());
 
     protected override bool Matches(MainWindow.ClubPickerItem row, string q) => ClubCatalog.Filter([row.Club], q, SelectedGender()).Count > 0;
 

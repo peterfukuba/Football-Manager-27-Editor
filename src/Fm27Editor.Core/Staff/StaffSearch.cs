@@ -22,7 +22,10 @@ public sealed record StaffSearchCriteria(
     int? MinWorldReputation = null,
     int? MaxWorldReputation = null,
     Gender? Gender = null,
-    bool ExcludeWomenClubs = false)
+    bool ExcludeWomenClubs = false,
+    StaffRole? BestRole = null,
+    int? MinBestRoleRating = null,
+    IReadOnlyDictionary<StaffRole, (int? Min, int? Max)>? RoleRanges = null)
 {
     /// <summary>Training star ranges (0-5) by category; see <see cref="TrainingRatings"/>.</summary>
     public IReadOnlyDictionary<TrainingCategory, (double Min, double Max)>? TrainingRanges { get; init; }
@@ -74,6 +77,25 @@ public static class StaffSearch
         {
             int value = staff.Attribute(attribute);
             if (value < range.Min || value > range.Max) return false;
+        }
+        if (criteria.BestRole is { } bestRole)
+        {
+            if (!StaffBestRole.MatchesBestRole(staff, bestRole, criteria.MinBestRoleRating))
+                return false;
+        }
+        else if (criteria.MinBestRoleRating is { } minBest)
+        {
+            if (StaffBestRole.Best(staff) is not { } best || best.Rating < minBest)
+                return false;
+        }
+        if (criteria.RoleRanges is { Count: > 0 } roleRanges)
+        {
+            foreach (var (role, (lo, hi)) in roleRanges)
+            {
+                if (staff.Roles is not { } roles || (int)role >= roles.Length) return false;
+                int val = roles[(int)role];
+                if (val < (lo ?? 1) || val > (hi ?? 20)) return false;
+            }
         }
         return true;
     }

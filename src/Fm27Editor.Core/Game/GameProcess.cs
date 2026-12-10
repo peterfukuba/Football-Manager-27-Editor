@@ -12,6 +12,31 @@ public sealed record GameProcess(int ProcessId, ulong ModuleBase, int ModuleSize
 
     public ulong ModuleEnd => ModuleBase + (ulong)ModuleSize;
 
+    /// <summary>
+    /// True when the executable sits inside WindowsApps, XboxGames, or any folder carrying Xbox/PC Game Pass
+    /// manifests (<c>MicrosoftGame.Config</c> or <c>appxmanifest.xml</c>), including custom install drives.
+    /// </summary>
+    public static bool IsGamePassInstall(string? exePath)
+    {
+        if (string.IsNullOrWhiteSpace(exePath)) return false;
+        if (exePath.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase)
+            || exePath.Contains("XboxGames", StringComparison.OrdinalIgnoreCase))
+            return true;
+        try
+        {
+            string? dir = Path.GetDirectoryName(exePath);
+            for (int depth = 0; depth < 2 && !string.IsNullOrEmpty(dir); depth++)
+            {
+                if (File.Exists(Path.Combine(dir, "MicrosoftGame.Config"))
+                    || File.Exists(Path.Combine(dir, "appxmanifest.xml")))
+                    return true;
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return false;
+    }
+
     public static GameProcess Locate(string moduleName = DefaultModule)
     {
         if (OperatingSystem.IsMacOS()) return MacProcessDiscovery.LocateAll(moduleName)[0];

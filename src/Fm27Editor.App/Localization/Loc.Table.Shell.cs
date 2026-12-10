@@ -73,6 +73,7 @@ public static partial class Loc
         m["Competitions"] = "Giải đấu";
         m["Awards"] = "Giải thưởng";
         m["Referees"] = "Trọng tài";
+        m["Agents"] = "Người đại diện";
         m["Cities"] = "Thành phố";
         m["Injury Types"] = "Loại chấn thương";
 
@@ -83,6 +84,42 @@ public static partial class Loc
         m["Stadium"] = "Sân vận động";
         m["Award"] = "Giải thưởng";
         m["Referee"] = "Trọng tài";
+        m["Agent"] = "Người đại diện";
+        m["agent"] = "người đại diện";
+        m["agents"] = "người đại diện";
+        m["Search agent or ID..."] = "Tìm người đại diện hoặc ID...";
+        m["Agent Attributes"] = "Chỉ số người đại diện";
+        m["Fee Demands"] = "Đòi hỏi phí lót tay";
+        m["Willingness to Tout"] = "Sẵn sàng chào mời";
+        m["Player Ownership"] = "Tầm ảnh hưởng cầu thủ";
+        m["Base Nation"] = "Quốc gia hoạt động";
+        m["Clients"] = "Thân chủ";
+        m["{0:N0} clients"] = "{0:N0} thân chủ";
+        m["Choose agent"] = "Chọn người đại diện";
+        m["First Name"] = "Tên";
+        m["Last Name"] = "Họ";
+        m["Common Name"] = "Tên thường gọi";
+        m["Choose first name"] = "Chọn tên";
+        m["Choose last name"] = "Chọn họ";
+        m["Choose common name"] = "Chọn tên thường gọi";
+        m["Choose base nation"] = "Chọn quốc gia hoạt động";
+        m["Date of Birth must be {0}"] = "Ngày sinh phải có dạng {0}";
+        m["Agent unavailable"] = "Không tìm thấy người đại diện";
+        m["The agent is no longer readable"] = "Không còn đọc được người đại diện";
+        m["The agent changed while saving"] = "Dữ liệu người đại diện đã thay đổi khi lưu";
+        m["Reading agents…"] = "Đang đọc người đại diện…";
+        m["Connect to the game to search agents."] = "Kết nối với game để tìm người đại diện.";
+        m["No agents match the filter."] = "Không có người đại diện nào khớp bộ lọc.";
+        m["All Base Nations"] = "Tất cả quốc gia hoạt động";
+        m["BASE NATION"] = "QUỐC GIA HOẠT ĐỘNG";
+        m["CLIENTS"] = "THÂN CHỦ";
+        m["AGE"] = "TUỔI";
+        m["NATIONALITY"] = "QUỐC TỊCH";
+        m["Attributes"] = "Chỉ số";
+        m["Name or ID"] = "Tên hoặc ID";
+        m["All {0:N0} agents"] = "Tất cả {0:N0} người đại diện";
+        m["{0:N0} of {1:N0} agents shown ({2:N0} hidden)"] = "Hiển thị {0:N0} / {1:N0} người đại diện (ẩn {2:N0})";
+        m["{0:N0} agents"] = "{0:N0} người đại diện";
         m["City"] = "Thành phố";
         m["Loading {0}…"] = "Đang tải {0}…";
         m["Reloaded {0}"] = "Đã tải lại {0}";
@@ -176,6 +213,23 @@ public static partial class Loc
         m["Defensive"] = "Phòng ngự";
         m["Midfield & Attack"] = "Tiền vệ & Tấn công";
         m["Rating"] = "Đánh giá";
+        m["Target"] = "Mục tiêu";
+        m["Scheduled Matches"] = "Trận đã lên lịch";
+        m["Apply to upcoming matches"] = "Áp cho các trận sắp tới";
+        m["Scanning upcoming matches…"] = "Đang quét các trận sắp tới…";
+        m["No upcoming scheduled matches found for this competition."] = "Không tìm thấy trận sắp tới nào đã lên lịch cho giải này.";
+        m["All {0} upcoming match record(s) already use this substitution rule."] = "Tất cả {0} bản ghi trận sắp tới đã dùng sẵn luật thay người này.";
+        m["Updated {0} upcoming match record(s). Continue in FM to see updates."] = "Đã cập nhật {0} bản ghi trận sắp tới. Tiếp tục trong FM để xem thay đổi.";
+        m["Choose a concrete substitution rule (not Do Not Override) first."] = "Hãy chọn một luật thay người cụ thể (không phải Không ghi đè) trước.";
+        m["Medal Rules"] = "Luật huy chương";
+        m["Min Appearances for Medal"] = "Số trận tối thiểu nhận huy chương";
+        m["Number of Medals"] = "Số lượng huy chương";
+        m["Min appearances for medal: enter a whole number 0 to {0}"] = "Số trận tối thiểu nhận huy chương: nhập số nguyên từ 0 đến {0}";
+        m["Number of medals: enter -1 (unlimited) or 0 to {0}"] = "Số lượng huy chương: nhập -1 (không giới hạn) hoặc từ 0 đến {0}";
+        m["{0} saved freeze entry(s) were not found in this save and were skipped."] =
+            "Đã bỏ qua {0} mục đóng băng đã lưu không còn tìm thấy trong save này.";
+        m["Remove missing"] = "Xóa mục thiếu";
+        m["Removed {0} missing freeze entry(s)"] = "Đã xóa {0} mục đóng băng không tồn tại";
         m["Ability"] = "Năng lực";
         m["Reputation"] = "Danh tiếng";
         m["Body"] = "Thể chất";
@@ -254,6 +308,20 @@ public static partial class Loc
         m["{0:N0} of {1:N0} {2} shown ({3:N0} hidden{4})"] = "{0:N0} / {1:N0} {2} hiển thị ({3:N0} bị ẩn{4})";
         m["Job"] = "Chức vụ";
         m["ID"] = "ID";
+
+        m["Force Accept Transfer"] = "Ép chấp nhận chuyển nhượng";
+        m["Clubs accept transfer offers made by the club you manage. Works while active without affecting offers made by AI clubs."] =
+            "Các CLB tự động chấp nhận đề nghị mua cầu thủ do CLB bạn quản lý gửi tới. Chỉ áp dụng khi bật, không ảnh hưởng các đề nghị của AI.";
+        m["This hook is verified only for x64 Windows game builds; it is disabled on this architecture."] =
+            "Tính năng này chỉ hỗ trợ bản game Windows x64; tạm tắt trên kiến trúc hiện tại.";
+        m["Not installed · no managed club found"] = "Chưa cài · không tìm thấy CLB đang dẫn";
+        m["Not installed · managed clubs: {0}"] = "Chưa cài · CLB đang dẫn: {0}";
+        m["{0} · offers seen {1} · accepted {2} · clubs: {3}"] = "{0} · đã kiểm tra {1} · đã ép nhận {2} · CLB: {3}";
+        m["none"] = "không có";
+        m["No managed club found in the loaded save."] = "Không tìm thấy CLB do người chơi quản lý trong save đang mở.";
+        m["Force Accept Transfer enabled."] = "Đã bật Ép chấp nhận chuyển nhượng.";
+        m["Force Accept Transfer turned off."] = "Đã tắt Ép chấp nhận chuyển nhượng.";
+        m["Force Accept Transfer removed."] = "Đã gỡ hook Ép chấp nhận chuyển nhượng.";
 
         m["Unsaved changes"] = "Thay đổi chưa được lưu";
         m["This page has changes that are not saved yet. Save them, discard them, or stay on the tab."] =
@@ -349,6 +417,27 @@ public static partial class Loc
         m["game_plugin is not loaded yet"] = "game_plugin chưa được tải vào game";
         m["A different save is loaded in the game. Press Load Game first."] = "Game đã tải một file save khác. Hãy nhấn Tải dữ liệu Game trước.";
         m["This game version is not supported"] = "Phiên bản game này không được hỗ trợ";
+        m["Discover new build"] = "Quét bản game mới";
+        m["Verify & Unlock"] = "Kiểm định & Mở khóa";
+        m["Scan running FM27 memory for the new patch's offsets. Saved profiles always start in Read-Only mode until verified."] =
+            "Quét bộ nhớ FM27 đang chạy để tìm offset của bản cập nhật mới. Profile lưu ra luôn ở chế độ Chỉ đọc cho tới khi được kiểm định.";
+        m["Ready to scan."] = "Sẵn sàng quét.";
+        m["Discovery Results"] = "Kết quả quét";
+        m["Scan Now"] = "Quét ngay";
+        m["Connect (Read-Only)"] = "Kết nối (Chỉ đọc)";
+        m["Scanning game binary (~30s)…"] = "Đang quét file nhị phân game (~30 giây)…";
+        m["Saved {0} ({1} PASS, {2} WARN, {3} MANUAL) · Read-Only."] = "Đã lưu {0} ({1} PASS, {2} WARN, {3} MANUAL) · Chỉ đọc.";
+        m["Discovery cancelled."] = "Đã hủy quét bản mới.";
+        m["Runs read checks, write round-trips (restoring original values), and negative self-tests. Use a throwaway save before unlocking writes."] =
+            "Chạy kiểm tra đọc, thử ghi khứ hồi (tự hoàn trả giá trị cũ), và kiểm tra tự loại lỗi. Hãy dùng file save nháp trước khi mở khóa ghi.";
+        m["Verification Gate"] = "Cổng kiểm định";
+        m["Running verification checks…"] = "Đang chạy các bước kiểm định…";
+        m["Verification cancelled."] = "Đã hủy kiểm định.";
+        m["Done"] = "Xong";
+        m["Key"] = "Khóa";
+        m["Result"] = "Kết quả";
+        m["Check"] = "Kiểm tra";
+        m["Detail"] = "Chi tiết";
         m["Some clause fields may have been saved. Reload before retrying."] = "Một số trường điều khoản có thể đã được lưu. Hãy tải lại trước khi thử lại.";
         m["Player data changed in game; reloaded"] = "Dữ liệu cầu thủ trong game đã thay đổi; đã tải lại";
         m["Couldn't access game data. Check that a save is loaded and retry."] = "Không thể truy cập dữ liệu game. Hãy kiểm tra file save đã mở chưa rồi thử lại.";

@@ -74,7 +74,7 @@ public static class NewBuildDiscoverer
         string rawBuild = RootFinder.ReadAsciiZ(image, buildRva)
             ?? throw new FormatException($"Build string at 0x{buildRva:X} was unreadable");
 
-        bool isGamePass = game.ExePath?.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase) == true;
+        bool isGamePass = GameProcess.IsGamePassInstall(game.ExePath);
         string buildName = layout switch
         {
             "macos" => $"{rawBuild}-mac",
@@ -1520,6 +1520,42 @@ public static class NewBuildDiscoverer
             items.Add(new("forceAccept.boardRequests", DiscoveryStatus.Warn, "NOT_FOUND",
                 "Could not uniquely match both Force Board Request AOB sites in executable section"));
         }
+
+        if (TryFindInMatchConditionOffsetsInCode(code, codeRva,
+            out int initCond, out int matchCond, out int liveCond, out uint inMatchCondRva))
+        {
+            string initHex = Hex((uint)initCond);
+            string condHex = Hex((uint)matchCond);
+            string liveHex = Hex((uint)liveCond);
+            ProfileJsonResolver.SetByPath(working, "inMatch.initialCondition", initHex);
+            ProfileJsonResolver.SetByPath(working, "inMatch.condition", condHex);
+            ProfileJsonResolver.SetByPath(working, "inMatch.liveCondition", liveHex);
+            RecordStructuralIfDifferent(rawBase, "inMatch.initialCondition", initHex, structuralOverrides);
+            RecordStructuralIfDifferent(rawBase, "inMatch.condition", condHex, structuralOverrides);
+            RecordStructuralIfDifferent(rawBase, "inMatch.liveCondition", liveHex, structuralOverrides);
+            items.Add(new("inMatch.condition", DiscoveryStatus.Pass,
+                $"init={initHex}, cond={condHex}, live={liveHex}",
+                $"unique code match at RVA {Hex(inMatchCondRva)}"));
+        }
+        else
+        {
+            items.Add(new("inMatch.condition", DiscoveryStatus.Warn, "NOT_FOUND",
+                "Could not uniquely match in-match condition sequence in executable section"));
+        }
+
+        if (TryFindInMatchMoraleOffsetInCode(code, codeRva, out int inMatchMorale, out uint inMatchMoraleRva))
+        {
+            string moraleHex = Hex((uint)inMatchMorale);
+            ProfileJsonResolver.SetByPath(working, "inMatch.morale", moraleHex);
+            RecordStructuralIfDifferent(rawBase, "inMatch.morale", moraleHex, structuralOverrides);
+            items.Add(new("inMatch.morale", DiscoveryStatus.Pass, moraleHex,
+                $"unique code match at RVA {Hex(inMatchMoraleRva)}"));
+        }
+        else
+        {
+            items.Add(new("inMatch.morale", DiscoveryStatus.Warn, "NOT_FOUND",
+                "Could not uniquely match in-match morale clamp sequence in executable section"));
+        }
     }
 
     /// <summary>
@@ -1776,6 +1812,131 @@ public static class NewBuildDiscoverer
         clubVisionRva = codeBaseRva + (uint)gate2Hit;
         clubVisionOriginal = code.Slice(gate2Hit, 2).ToArray();
         return true;
+    }
+
+    /// <summary>
+    /// Locates the unique x86-64 function updating <c>simatch::MATCH_PLAYER</c> live condition, displayed condition,
+    /// and initial-condition cap via the <c>/ 10000</c> magic multiplier (<c>0x68DB8BAD</c>).
+    /// </summary>
+    public static bool TryFindInMatchConditionOffsetsInCode(
+        ReadOnlySpan<byte> code,
+        uint codeBaseRva,
+        out int initialCondition,
+        out int condition,
+        out int liveCondition,
+        out uint matchedRva)
+    {
+        initialCondition = 0;
+        condition = 0;
+        liveCondition = 0;
+        matchedRva = 0;
+
+        int matches = 0;
+        for (int i = 7; i + 20 <= code.Length; i++)
+        {
+            // Magic: 48 69 C8 AD 8B DB 68 (imul rcx, rax, 0x68db8bad)
+            if (code[i] != 0x48 || code[i + 1] != 0x69 || code[i + 2] != 0xC8
+                || code[i + 3] != 0xAD || code[i + 4] != 0x8B || code[i + 5] != 0xDB || code[i + 6] != 0x68)
+                continue;
+
+            // Preceding: 48 63 81 <live:i32> (movsxd rax, dword ptr [rcx + live])
+            if (code[i - 7] != 0x48 || code[i - 6] != 0x63 || code[i - 5] != 0x81)
+                continue;
+            int live = BitConverter.ToInt32(code[(i - 4)..]);
+            if (live is < 0x1000 or > 0x4000) continue;
+
+            // Within next 80 bytes: 6B C9 64 89 8E <cond:i32>
+            int cond = -1;
+            int w1End = Math.Min(code.Length - 9, i + 80);
+            for (int j = i + 7; j <= w1End; j++)
+            {
+                if (code[j] == 0x6B && code[j + 1] == 0xC9 && code[j + 2] == 0x64
+                    && code[j + 3] == 0x89 && code[j + 4] == 0x8E)
+                {
+                    int candidate = BitConverter.ToInt32(code[(j + 5)..]);
+                    if (candidate is >= 0x1000 and <= 0x4000 && candidate < live)
+                    {
+                        cond = candidate;
+                        break;
+                    }
+                }
+            }
+            if (cond < 0) continue;
+
+            // Within next 320 bytes from magic: 0F BF 96 <init:i32> 6B D2 64 39 CA 0F 4C CA 89 8E <live2:i32>
+            int init = -1;
+            int w2End = Math.Min(code.Length - 21, i + 320);
+            for (int k = i + 7; k <= w2End; k++)
+            {
+                if (code[k] == 0x0F && code[k + 1] == 0xBF && code[k + 2] == 0x96
+                    && code[k + 7] == 0x6B && code[k + 8] == 0xD2 && code[k + 9] == 0x64
+                    && code[k + 10] == 0x39 && code[k + 11] == 0xCA
+                    && code[k + 12] == 0x0F && code[k + 13] == 0x4C && code[k + 14] == 0xCA
+                    && code[k + 15] == 0x89 && code[k + 16] == 0x8E)
+                {
+                    int candidateInit = BitConverter.ToInt32(code[(k + 3)..]);
+                    int live2 = BitConverter.ToInt32(code[(k + 17)..]);
+                    if (live2 == live && candidateInit is >= 0x800 and <= 0x2000)
+                    {
+                        init = candidateInit;
+                        break;
+                    }
+                }
+            }
+            if (init < 0) continue;
+
+            initialCondition = init;
+            condition = cond;
+            liveCondition = live;
+            matchedRva = codeBaseRva + (uint)i;
+            matches++;
+        }
+
+        if (matches == 1) return true;
+        initialCondition = condition = liveCondition = 0;
+        matchedRva = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Locates the unique x86-64 clamp sequence reading and writing <c>simatch::MATCH_PLAYER</c> morale ([1..20]).
+    /// </summary>
+    public static bool TryFindInMatchMoraleOffsetInCode(
+        ReadOnlySpan<byte> code,
+        uint codeBaseRva,
+        out int morale,
+        out uint matchedRva)
+    {
+        morale = 0;
+        matchedRva = 0;
+
+        int matches = 0;
+        for (int i = 0; i + 34 <= code.Length; i++)
+        {
+            // 0F B6 86 <m1:i32> 3C 02 B9 01 00 00 00 0F 4D C8 80 F9 14 BA 14 00 00 00 0F 4C D1 88 96 <m2:i32>
+            if (code[i] != 0x0F || code[i + 1] != 0xB6 || code[i + 2] != 0x86
+                || code[i + 7] != 0x3C || code[i + 8] != 0x02
+                || code[i + 9] != 0xB9 || code[i + 10] != 0x01 || code[i + 11] != 0x00 || code[i + 12] != 0x00 || code[i + 13] != 0x00
+                || code[i + 14] != 0x0F || code[i + 15] != 0x4D || code[i + 16] != 0xC8
+                || code[i + 17] != 0x80 || code[i + 18] != 0xF9 || code[i + 19] != 0x14
+                || code[i + 20] != 0xBA || code[i + 21] != 0x14 || code[i + 22] != 0x00 || code[i + 23] != 0x00 || code[i + 24] != 0x00
+                || code[i + 25] != 0x0F || code[i + 26] != 0x4C || code[i + 27] != 0xD1
+                || code[i + 28] != 0x88 || code[i + 29] != 0x96)
+                continue;
+
+            int m1 = BitConverter.ToInt32(code[(i + 3)..]);
+            int m2 = BitConverter.ToInt32(code[(i + 30)..]);
+            if (m1 != m2 || m1 is < 0x800 or > 0x2000) continue;
+
+            morale = m1;
+            matchedRva = codeBaseRva + (uint)(i + 7);
+            matches++;
+        }
+
+        if (matches == 1) return true;
+        morale = 0;
+        matchedRva = 0;
+        return false;
     }
 
     static void SetWorkingPath(JsonObject working, string path, string value, List<string> pathLog, HashSet<string> touchedArrayRoots)

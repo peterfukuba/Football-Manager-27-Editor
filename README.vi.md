@@ -2,9 +2,11 @@
 
 # Football Manager 27 Editor
 
-[![Build](https://github.com/Jackhamerp24/Football-Manager-27-Editor/actions/workflows/build.yml/badge.svg)](https://github.com/Jackhamerp24/Football-Manager-27-Editor/actions/workflows/build.yml)
+[![Build](https://github.com/peterfukuba/Football-Manager-27-Editor/actions/workflows/build.yml/badge.svg)](https://github.com/peterfukuba/Football-Manager-27-Editor/actions/workflows/build.yml)
 
 [English](README.md) | Tiếng Việt
+
+> **Thông báo bản Fork cộng đồng (GPL-3.0-or-later):** Repository này ([peterfukuba/Football-Manager-27-Editor](https://github.com/peterfukuba/Football-Manager-27-Editor)) là bản fork cộng đồng được chỉnh sửa và duy trì bởi `peterfukuba` (chỉnh sửa tháng 12/2026), dựa trên dự án gốc [Jackhamerp24/Football-Manager-27-Editor](https://github.com/Jackhamerp24/Football-Manager-27-Editor). Phát hành theo cùng giấy phép **GPL-3.0-or-later**; toàn bộ công lao bản gốc thuộc về tác giả `Jackhamerp24`.
 
 Editor chỉnh save trực tiếp khi game đang chạy dành cho **Football Manager 27** và **Football Manager Touch** trên **Windows (Steam và Xbox / Game Pass)** và **macOS chip Apple (Steam và Touch)**. App đọc và ghi trực tiếp bộ nhớ tiến trình game (`fm.exe` / `game_plugin.dll` trên Windows; `Football Manager 27` hoặc `Football Manager Touch` / `game_plugin` trên macOS thông qua helper nhỏ cài một lần ở lần kết nối đầu) mà không sửa file cài đặt trên đĩa.
 
@@ -24,10 +26,10 @@ Mỗi bản game chính thức đều được kiểm trên game thật, đối 
 
 | Nền tảng | Phiên bản | Bản build hỗ trợ | Ghi chú |
 |---|---|---|---|
-| **Windows 10/11 (x64)** | **Steam** | **`27.1.0+2505117`**, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Đọc/ghi đầy đủ, hỗ trợ cầu thủ kiêm nhân sự, hook x64 |
-| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.1.0+2505117`**, `27.0.1+2494687`, `27.0.0+2493426` | Tính năng tương đương Steam, hỗ trợ cầu thủ kiêm nhân sự |
-| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.1.0+2505117`**, `27.0.1+2503222` | NativeAOT `.dmg`, hook ARM64, đã qua crash-gate Continue + Load Game |
-| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.1.0+2505719`**, `27.0.1+2503222`, `27.0.0+2492889` *(thử nghiệm)* | NativeAOT `.dmg`, `27.1.0`/`27.0.1` đã qua crash-gate Continue + Load Game (Touch không có danh sách trọng tài) |
+| **Windows 10/11 (x64)** | **Steam** | **`27.1.1+2511875`**, `27.1.0+2505117`, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Đọc/ghi đầy đủ, hỗ trợ cầu thủ kiêm nhân sự, hook x64 (chưa tạo profile `27.2.0`) |
+| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.2.0+2531741`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2494687`, `27.0.0+2493426` | Tính năng tương đương Steam, hỗ trợ cầu thủ kiêm nhân sự |
+| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.1.1+2511875`**, `27.1.0+2505117`, `27.0.1+2503222` | NativeAOT `.dmg`, hook ARM64, đã qua crash-gate Continue + Load Game (chưa tạo profile `27.2.0`) |
+| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.1.0+2505719`**, `27.0.1+2503222`, `27.0.0+2492889` *(thử nghiệm)* | NativeAOT `.dmg`, `27.1.0`/`27.0.1` đã qua crash-gate Continue + Load Game (Touch không có danh sách trọng tài; chưa tạo profile `27.2.0`) |
 
 Bản build mới hơn cần profile offset riêng; xem [Khi game có patch](#khi-game-có-patch).
 
@@ -54,8 +56,8 @@ Toàn bộ bản phát hành được build trực tiếp từ repo này bằng 
 - Kiểm chứng chứng thực build có chữ ký bằng [GitHub CLI](https://cli.github.com):
 
   ```bash
-  gh attestation verify Fm27Editor.exe --repo Jackhamerp24/Football-Manager-27-Editor
-  gh attestation verify Fm27Editor-mac-arm64.dmg --repo Jackhamerp24/Football-Manager-27-Editor
+  gh attestation verify Fm27Editor.exe --repo peterfukuba/Football-Manager-27-Editor
+  gh attestation verify Fm27Editor-mac-arm64.dmg --repo peterfukuba/Football-Manager-27-Editor
   ```
 
 Yêu cầu mạng duy nhất của app là một lần kiểm tra khi mở xem GitHub có bản mới hơn không (không gửi thông tin gì, mất mạng tự bỏ qua). File ghi trên đĩa chỉ gồm cài đặt/log riêng (`%LOCALAPPDATA%\Fm27Editor` trên Windows; thư mục app support và `favorites.json` cạnh file chạy) cùng các file export hoặc zip báo lỗi do bạn chủ động tạo.
@@ -70,6 +72,17 @@ Yêu cầu mạng duy nhất của app là một lần kiểm tra khi mở xem G
 | CLB | Thông tin, cơ sở vật chất (gồm Corporate Facilities), tài chính, nợ, CLB liên kết, tầm nhìn CLB, áo đấu và màu, quan hệ, nhân sự, đội hình và trung tâm chuyển nhượng |
 | Thế giới và giải đấu | Quốc gia (thoả thuận, giá trị chuyển nhượng, ưu tiên, EuroCoefficients, đội tuyển), sân (chủ sở hữu, vị trí, sức chứa, kích thước, toạ độ), thành phố (quốc gia, vùng, ngôn ngữ, khí hậu), giải đấu (VAR, tiền thưởng, quy định đội hình, BXH), giải thưởng (`AWARD_MANAGER`), loại chấn thương và trọng tài *(bản FM27 đầy đủ)* |
 | Công cụ | Preset cả đội có xem trước và Undo (hồi phục, thể lực, tinh thần, xoá treo giò, xoá bất mãn, work permit, Golden Generation, chặn giải nghệ, max chỉ số, tactical understanding, team cohesion), Mass Edit (`Ctrl+M`), Hook Manager (Wonderkid Academy, Development Speed), khoá giá trị, xuất/nhập CSV, JSON và chỉ số, giao diện Sáng/Tối, song ngữ Anh/Việt, quy đổi tiền tệ |
+
+## Tính năng mới trong bản Fork
+
+- **FM `27.2.0+2531741` (Windows Xbox / Game Pass):** đã đo và kiểm chứng đầy đủ profile offset (đọc/ghi, HeapGate, crash-gate Continue + Load Game), nâng giới hạn danh sách nhân sự lên 500.000 cho save lớn.
+- **Người đại diện (Agents):** tra cứu, lọc và chỉnh sửa người đại diện (chỉ số đàm phán, tính cách, tên, danh sách thân chủ), xem/đổi người đại diện ở màn hình thông tin cầu thủ và lệnh CLI `agents`.
+- **Tự động dò build trong app (Auto Build Support):** hỗ trợ quét (`readOnly: true`) và kiểm chứng/mở khoá profile cho bản vá game mới ngay trên giao diện app.
+- **Giao diện Force Accept Transfer:** thẻ trạng thái trực tiếp trong Hook Manager hiển thị số đề nghị đã gặp/đã ép nhận và CLB đang quản lý (Windows x64).
+- **Cho mượn & Chuyển nhượng:** kích hoạt điều khoản mua đứt từ hợp đồng cho mượn, sửa thêm điều khoản gọi lại / đá cúp / mua sau số trận và nhập tiền tệ linh hoạt.
+- **Triệu tập ĐTQG & Lứa trẻ:** gọi thẳng lên tuyển quốc gia (ĐTQG và đội trẻ) bên cạnh đổi người; sửa ngày sinh, quốc tịch cầu thủ trẻ; thêm preset Golden Generation và Tiered Potential.
+- **Giải đấu & Nhân sự:** cập nhật luật thay người cho các trận sắp tới của giải, sửa điều kiện huy chương (số trận tối thiểu và số lượng huy chương), tăng tốc đọc luật đội hình dùng chung và tính/lọc Best Role cho nhân sự.
+- **Freezer, Tìm kiếm & Ảnh:** giữ nguyên các mục đóng băng chưa giải quyết được giữa các save, cửa sổ Kết quả tìm kiếm tương tác, chọn người thống nhất trong Quan hệ, `SaveWatcher` bất đồng bộ, tìm nhanh danh sách giải nghệ và nạp ảnh trực tiếp không cần `config.xml`.
 
 ## Điểm nổi bật
 
@@ -184,7 +197,7 @@ Tiếp theo:
 
 Dự án không liên kết hay được bảo trợ bởi Sports Interactive hoặc SEGA; Football Manager là nhãn hiệu của họ. Can thiệp RAM có thể làm hỏng save, hãy luôn sao lưu trước khi dùng và thử trên save nháp nếu chưa chắc. **Không bảo hành, không chịu trách nhiệm:** phần mềm cung cấp "nguyên trạng".
 
-Nếu save bị lỗi hoặc crash, bấm biểu tượng **con bọ** ở góc dưới bên phải app để xuất file zip chẩn đoán ra Desktop (gồm mô tả của bạn, trạng thái app/game và nhật ký ghi của 10 lần chạy gần nhất tại `%LOCALAPPDATA%\Fm27Editor\logs`). Không kèm file save, không tự upload và tên thư mục được cắt chỉ còn tên cuối. Kiểm tra lại file zip rồi gửi kèm tên bản game bạn dùng (Steam, Game Pass hoặc Mac/Touch) qua [GitHub Issues](https://github.com/Jackhamerp24/Football-Manager-27-Editor/issues) hoặc email **vuquyduong2004@gmail.com**.
+Nếu save bị lỗi hoặc crash, bấm biểu tượng **con bọ** ở góc dưới bên phải app để xuất file zip chẩn đoán ra Desktop (gồm mô tả của bạn, trạng thái app/game và nhật ký ghi của 10 lần chạy gần nhất tại `%LOCALAPPDATA%\Fm27Editor\logs`). Không kèm file save, không tự upload và tên thư mục được cắt chỉ còn tên cuối. Kiểm tra lại file zip rồi gửi kèm tên bản game bạn dùng (Steam, Game Pass hoặc Mac/Touch) qua [GitHub Issues](https://github.com/peterfukuba/Football-Manager-27-Editor/issues) của bản fork này. Vui lòng không gửi lỗi riêng của bản fork về repo gốc `Jackhamerp24/Football-Manager-27-Editor`.
 
 ## AI Acknowledgments
 
@@ -197,14 +210,9 @@ Dự án có sử dụng hỗ trợ của các mô hình AI trong quá trình ph
 - **Muse Code:** Muse Wonder 1.0, Muse Spark 1.3 Contributor
 - **Logo ứng dụng:** Tạo bằng ChatGPT Image
 
-## Ủng hộ
+## Ghi nhận tác giả bản gốc
 
-Nếu editor giúp ích cho bạn, có thể ủng hộ tác giả qua:
-
-- [Ko-fi](https://ko-fi.com/quyduongvu) (thẻ hoặc PayPal)
-- Chuyển khoản ngân hàng Việt Nam (VietQR, Vietcombank): quét bằng app ngân hàng hoặc ví điện tử bất kỳ
-
-<img src="docs/images/donate-vietqr.png" alt="VietQR, Vietcombank" width="220">
+Bản fork này được phát triển dựa trên [Football Manager 27 Editor](https://github.com/Jackhamerp24/Football-Manager-27-Editor) của tác giả `Jackhamerp24`. Toàn bộ công lao cho kiến trúc gốc, bộ công cụ đo offset và nền tảng editor thuộc về tác giả bản gốc.
 
 ## Giấy phép
 

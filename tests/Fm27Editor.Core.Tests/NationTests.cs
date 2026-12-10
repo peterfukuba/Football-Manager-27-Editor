@@ -238,7 +238,7 @@ public class NationTests
     public void RegionOf_and_NationSearch_filter_by_region_continent_and_fields()
     {
         var profile = Fm27Editor.Core.Game.GameSession.BuiltInProfiles().First(p =>
-            p.AgreementRegionVtable is not null && p.Nation?.Continent is not null && p.Nation.Teams is not null && p.CareerPlans is not null && p.Nation!.Fields.Count > 0);
+            p.AgreementRegionVtable is not null && p.Nation?.Continent is not null && p.Nation.Teams is not null && p.CareerPlans is not null && p.Nation.Fields is { Count: > 0 });
         var memory = new FakeMemory();
         var agreements = new NationAgreements(memory, profile, TestWorld.ModuleBase);
         var links = new NationLinks(memory, profile, TestWorld.ModuleBase);

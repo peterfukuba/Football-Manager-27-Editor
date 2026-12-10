@@ -82,7 +82,20 @@ public sealed class EditorBackend : IEditorBackend, IDisposable
     {
         if (!ReferenceEquals(session, data.Session)) throw new InvalidOperationException("The game connection changed while loading");
         if (!data.Session.CanWrite) return;
-        try { Freezer = new FreezeRunner(data.Session, FreezePath, data.Players, data.Clubs, data.Staff); }
+        try
+        {
+            var runner = new FreezeRunner(data.Session, FreezePath, data.Players, data.Clubs, data.Staff);
+            FreezeError = null;
+            if (runner.UnresolvedCount > 0)
+            {
+                string missingPlayers = string.Join(",", runner.UnresolvedPlayers.Select(p => p.Id));
+                string missingClubs = string.Join(",", runner.UnresolvedClubs.Select(c => c.Id));
+                string missingStaff = string.Join(",", runner.UnresolvedStaff.Select(s => s.Id));
+                FlightRecorder.Current?.Log("freezer",
+                    $"skipped {runner.UnresolvedCount} missing/ambiguous entry(s) (players:[{missingPlayers}] clubs:[{missingClubs}] staff:[{missingStaff}])");
+            }
+            Freezer = runner;
+        }
         catch (Exception ex) { FreezeError = ex.Message; throw; }
     }
 

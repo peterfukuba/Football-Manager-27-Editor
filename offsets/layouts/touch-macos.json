@@ -1203,7 +1203,8 @@
       "name": "0x20",
       "competition": "0x18",
       "season": "0x30",
-      "date": "0x4C"
+      "date": "0x4C",
+      "substitutionRules": "0x3E"
     }
   },
   "award": {

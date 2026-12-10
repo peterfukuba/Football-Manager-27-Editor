@@ -30,7 +30,7 @@ public sealed class FreeStaffSigning(IProcessMemory memory, OffsetProfile profil
 {
     public const int ContractSize = 200, OfferSize = 208, LinkSize = 72;
     public const int PersonCleared = 0x18;
-    const int MaxOffers = 100_000, MaxDepartment = 1024, MaxPersonOffers = 100;
+    const int MaxOffers = 500_000, MaxDepartment = 1024, MaxPersonOffers = 100;
     const byte FinishedStatus = 0x14;
 
     static (ulong Person, ulong Ids, ulong Offers, ulong Joined) PersonSlots(

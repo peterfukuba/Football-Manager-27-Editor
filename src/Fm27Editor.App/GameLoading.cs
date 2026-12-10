@@ -29,6 +29,7 @@ public sealed partial class MainWindow
         nationCatalogue = null;
         competitionCache = null;
         cityCatalogue = null;
+        agentCatalogue = null;
         languageCatalogue = null;
         careerCatalogue = null;
         regionalCompetitionNames = null;
