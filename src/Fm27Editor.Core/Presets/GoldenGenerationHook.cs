@@ -192,8 +192,8 @@ public sealed class GoldenGenerationHook(IProcessMemory memory, ICodePatchHost? 
     /// <summary>The site: the one place in the module's code holding <see cref="OriginalPattern"/>, patched or not.</summary>
     public ulong FindSite() => FindSite(null, null);
 
-    /// <summary>Finds the site using an optional pre-captured <c>__TEXT</c> snapshot on ARM64 or a verified site hint.</summary>
-    public ulong FindSite(CodeGen.Arm64CodeSnapshot? snapshot, ulong? hintedSite = null)
+    /// <summary>Finds the site using an optional pre-captured <c>__TEXT</c> snapshot on ARM64, primary PE snapshot on x64, or a verified site hint.</summary>
+    public ulong FindSite(CodeGen.Arm64CodeSnapshot? snapshot, ulong? hintedSite = null, CodeGen.X64CodeSnapshot? x64Snapshot = null)
     {
         if (site is { } known) return known;
         if (profile.IsArm64)
@@ -216,12 +216,34 @@ public sealed class GoldenGenerationHook(IProcessMemory memory, ICodePatchHost? 
         }
         var tail = original.AsSpan(7);
         var hits = new List<ulong>();
+        if (x64Snapshot is not null)
+        {
+            var span = x64Snapshot.Bytes.AsSpan();
+            int pos = 7;
+            int end = span.Length;
+            while (pos < end)
+            {
+                int rel = span[pos..end].IndexOf(tail);
+                if (rel < 0) break;
+                int i = pos + rel - 7;
+                if (i + original.Length <= span.Length)
+                {
+                    var here = span[i..];
+                    if (here[..original.Length].SequenceEqual(original) || IsPatchedSite(here, original))
+                        hits.Add(x64Snapshot.BaseAddress + (ulong)i);
+                }
+                pos += rel + 1;
+            }
+            if (hits.Count == 1) return (site = hits[0]).Value;
+            if (hits.Count > 1) throw new InvalidOperationException($"{Feature}: the regen code is not unique in this build");
+        }
         const int Chunk = 1 << 20;
         var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(Chunk + original.Length);
         try
         {
             foreach (var (start, size) in CodeSections())
             {
+                if (x64Snapshot is not null && start == x64Snapshot.BaseAddress && size == (ulong)x64Snapshot.Bytes.Length) continue;
                 for (ulong offset = 0; offset < size; offset += Chunk)
                 {
                     int length = (int)Math.Min((ulong)(Chunk + original.Length), size - offset);

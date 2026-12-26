@@ -668,5 +668,6 @@ public static partial class Loc
         m["Business"] = "Kinh doanh";
         m["Interference"] = "Sự can thiệp";
         m["Resources"] = "Nguồn lực";
+        m["This contract already has this clause."] = "Hợp đồng đã có điều khoản này rồi.";
     }
 }

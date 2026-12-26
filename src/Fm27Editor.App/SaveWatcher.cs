@@ -203,7 +203,13 @@ public sealed partial class MainWindow
         {
             var button = new Button { Content = Loc.S(label), MinWidth = 80, HorizontalContentAlignment = HorizontalAlignment.Center };
             if (accent) button.Classes.Add("accent");
-            button.Click += async (_, _) => { dialog.Close(); if (click is not null) await click(); };
+            button.Click += async (_, _) =>
+            {
+                dialog.Close();
+                if (click is null) return;
+                try { await click(); }
+                catch (Exception ex) { Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", "notice action: " + ex); }
+            };
             row.Children.Add(button);
         }
         return dialog;

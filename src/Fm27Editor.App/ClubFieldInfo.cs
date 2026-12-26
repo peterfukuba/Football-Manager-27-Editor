@@ -7,6 +7,7 @@ namespace Fm27Editor.App;
 public enum ClubSection
 {
     Information,
+    TeamStatus,
     Squads,
     YouthIntake,
     Finances,
@@ -171,6 +172,7 @@ public static class ClubFieldInfo
     public static IReadOnlyList<ClubSection> Sections { get; } =
     [
         ClubSection.Information,
+        ClubSection.TeamStatus,
         ClubSection.Squads,
         ClubSection.YouthIntake,
         .. TopLevelListSections.Where(s => s is not ClubSection.RegionalDivisions),
@@ -193,6 +195,7 @@ public static class ClubFieldInfo
     public static string SectionTitle(ClubSection section) => Loc.S(section switch
     {
         ClubSection.Information => "Information",
+        ClubSection.TeamStatus => "Team Status",
         ClubSection.Squads => "Squads",
         ClubSection.YouthIntake => "Youth Intake",
         ClubSection.Finances => "Finances",

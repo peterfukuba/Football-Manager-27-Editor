@@ -196,7 +196,6 @@ public sealed partial class MainWindow : IClubPanels
 
     ListBox IClubPanels.SectionRail => clubSectionList;
     IReadOnlyList<ClubEntry>? IClubPanels.CachedClubs => clubCache;
-    IReadOnlyList<PlayerRecord> IClubPanels.ShownPlayers => rows.OfType<PlayerRecord>().ToArray();
 
     void IClubPanels.ClubsLoaded(IReadOnlyList<ClubEntry> clubs, IReadOnlyList<PlayerRecord>? freshPlayers, DateOnly? gameDate)
     {
@@ -215,6 +214,9 @@ public sealed partial class MainWindow : IClubPanels
 
     void IClubPanels.Reconnected()
     {
+        squadClubAddress = 0;
+        selectedSquadTeamIndex = 0;
+        selectedSquadRow = null;
         youthIntakeDrafts.Clear();
         selectedKitTab.Clear();
         kitDrafts.Clear();
@@ -227,6 +229,7 @@ public sealed partial class MainWindow : IClubPanels
         clubAffiliationDrafts.Clear();
         clubAllowanceDrafts.Clear();
         squadRuleDrafts.Clear();
+        ClearTeamStatus();
         if (!clubsActive) return;
         if (backend.State.Status == ConnectionStatus.Connected) { rows = []; clubCache = null; competitionCache = null; }
         else gameDateBadge.IsVisible = false;
@@ -262,6 +265,13 @@ public sealed partial class MainWindow : IClubPanels
             return 0;
         }
         clubSaveInScalar = false;
+        if (draft.PlanExpiry is { } expiry)
+        {
+            var session = backend.Session;
+            new ClubProjects(session.Memory, session.Profile, session.ModuleBase).ExpireStadiumPlan(club, expiry.Plan, expiry.Today);
+            draft.PlanExpiry = null;
+            count++;
+        }
         count += SaveSquadRules(backend.Session, club);
         if (kitDrafts.TryGetValue(club.Address, out var pending) && pending.Count > 0)
         {
@@ -439,7 +449,7 @@ public sealed partial class MainWindow : IClubPanels
         if (affiliationChanges > 0) dirty.Add(ClubSection.Affiliations);
         if (kitChanges > 0 || draft.IsChanged(ClubField.AllowLicensedKits)) dirty.Add(ClubSection.Kits);
         if (clubFamiliarityDrafts.ContainsKey(club.Address)) dirty.Add(ClubSection.Relationships);
-        if (allowanceChanges > 0 || allowanceInvalid > 0) dirty.Add(ClubSection.Information);
+        if (draft.PlanExpiry is not null || allowanceChanges > 0 || allowanceInvalid > 0) dirty.Add(ClubSection.Information);
         if (squadRuleChanges > 0) dirty.Add(ClubSection.Squads);
 
         if (!dirty.SetEquals(clubDirtySections))
@@ -579,6 +589,12 @@ public sealed partial class MainWindow : IClubPanels
             RefreshClubSectionRail();
         }
 
+        if (selectedClubSection == ClubSection.TeamStatus)
+        {
+            RenderTeamStatus(session, club, orderedTeams, activeTeam);
+            return;
+        }
+
         if (selectedClubSection == ClubSection.YouthIntake)
         {
             RenderClubYouthIntake(session, club);
@@ -671,7 +687,8 @@ public sealed partial class MainWindow : IClubPanels
                     ordered.Add((BuildClubStaffAllowancesCard(club, allowanceSnapshot), 7));
                 ordered.Add((BuildBoardRequestsCard(session, club.Address), 3));
             }
-            // Club projects (BuildClubProjectsCard) stay hidden on every platform until a new ground can be finished from Planning.
+            if (profile.Club?.Projects?.StadiumPlanExpiry is not null && profile.Stadium is not null)
+                ordered.Add((BuildStadiumExpiryCard(backend.Session, club, draft), 2));
             if (backend.Session.Profile.Competition?.Fixtures is not null && club.FirstTeam is not null)
                 ordered.Add((BuildClubSwapPreviewCard(backend.Session, club), 2));
             AddGroup("Facilities");
@@ -1105,6 +1122,8 @@ public sealed partial class MainWindow : IClubPanels
         ulong teamAddr)
     {
         var version = clubRenderGeneration;
+        try
+        {
         if (listSection == ClubSection.Relationships)
         {
             RenderClubRelationships(session, club);
@@ -1137,21 +1156,28 @@ public sealed partial class MainWindow : IClubPanels
         }
         if (listSection == ClubSection.Staff)
         {
-            Fm27Editor.Core.Staff.StaffRecord[] staffMembers;
+            var clubScope = new ClubStaffScope(session);
+            List<StaffListRow> staffLines;
             try
             {
-                staffMembers = await Task.Run(() =>
-                    session.Staff.LoadAll().Where(s => s.Club?.Address == club.Address).ToArray());
+                staffLines = await Task.Run(() =>
+                {
+                    var source = backend.Data?.Staff ?? session.Staff.LoadAll();
+                    var matching = source.Where(s => s.Club?.Address == club.Address)
+                        .Select(s => session.Staff.Reload(s.Address) ?? s)
+                        .Where(s => s.Club?.Address == club.Address)
+                        .ToArray();
+                    if (matching.Length == 0) return [];
+                    var today = session.ReadGameDate();
+                    return matching.Select(s => new StaffListRow(s,
+                        s.JobCode is { } j ? CareerPlanLabels.Name(CareerPlanLabels.Jobs, j) : "", s.TeamName ?? "", s.Nationality?.DisplayName ?? "",
+                        ClubStaffLabels.Age(s.DateOfBirth, today), s.CurrentAbility, s.PotentialAbility, clubScope.ExpiryText(s))).ToList();
+                });
             }
             catch (Exception ex) { if (version == clubRenderGeneration && clubsActive) status.Text = UserMessage.For(ex); return; }
             if (version != clubRenderGeneration || !clubsActive || selectedClub?.Address != club.Address || selectedClubSection != listSection) return;
-            if (staffMembers.Length == 0) return;
+            if (staffLines.Count == 0) return;
             // The same table as a nation's Staff: ticks, header sorting, and Tools that act on the club contract only.
-            var clubScope = new ClubStaffScope(session);
-            var today = session.ReadGameDate();
-            var staffLines = staffMembers.Select(s => new StaffListRow(s,
-                s.JobCode is { } j ? CareerPlanLabels.Name(CareerPlanLabels.Jobs, j) : "", s.TeamName ?? "", s.Nationality?.DisplayName ?? "",
-                ClubStaffLabels.Age(s.DateOfBirth, today), s.CurrentAbility, s.PotentialAbility, clubScope.ExpiryText(s))).ToList();
             clubEditorPanel.Children.Add(new Border
             {
                 Margin = new Thickness(12, 0, 0, 0),
@@ -1217,6 +1243,12 @@ public sealed partial class MainWindow : IClubPanels
             clubListSelectedRow[selKey] = newIdx;
             detailHost.Child = Detail(newIdx);
         }), detailHost);
+        }
+        catch (Exception ex)
+        {
+            Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", "render club list: " + ex);
+            if (version == clubRenderGeneration && clubsActive) status.Text = UserMessage.For(ex);
+        }
     }
 
     /// <summary>
@@ -1230,6 +1262,8 @@ public sealed partial class MainWindow : IClubPanels
     {
         var version = clubRenderGeneration;
         var section = selectedClubSection;
+        try
+        {
         IReadOnlyList<ClubVisionEntry> entries;
         try
         {
@@ -1524,7 +1558,8 @@ public sealed partial class MainWindow : IClubPanels
             var addBtn = new Button { Content = Loc.S("Add objective") };
             addBtn.Click += async (_, _) =>
             {
-                await ShowAddClubVisionObjectiveDialogAsync(session, teamAddr, entries[0]);
+                try { await ShowAddClubVisionObjectiveDialogAsync(session, teamAddr, entries[0]); }
+                catch (Exception ex) { status.Text = UserMessage.For(ex); }
             };
 
             var buttonsBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0), Children = { saveBtn, duplicate, remove, addBtn } };
@@ -1534,6 +1569,12 @@ public sealed partial class MainWindow : IClubPanels
 
         var detail = new Border { Child = Detail(selected) };
         AddClubListSection(BuildClubListTable(table, selected, index => { clubListSelectedRow[key] = index; detail.Child = Detail(index); }), detail);
+        }
+        catch (Exception ex)
+        {
+            Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", "render club vision: " + ex);
+            if (version == clubRenderGeneration && clubsActive) status.Text = UserMessage.For(ex);
+        }
     }
 
     async Task ShowAddClubVisionObjectiveDialogAsync(GameSession session, ulong teamAddr, ClubVisionEntry template)

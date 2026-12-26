@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.1 (Community Fork — 26/12/2026)
+
+- **Clubs → Team Status:** a new tab that lists what needs attention in the squad (injuries, bans, unhappiness, low condition, ending contracts, retirements, promises, loans) with a fix button per row, the club's upcoming matches, and the league's squad registration rules against the current squad.
+- **Synced upstream `v1.5.7` & `v1.5.8` (`27.2.1+2536568`):** added offset profiles for Steam Windows, Xbox/Game Pass Windows, Steam macOS, and FM Touch macOS; added **Expire stadium plan** in Clubs → Information; added stadium ownership/heating discovery probe; updated macOS helper to v3 to avoid SIP heap-check crashes.
+  - **Club squads:** resolves the senior team from the club pointer even when the first player is on loan, keeps empty squads readable via playing-team revalidation, isolates unreadable row details, and resets squad selection when changing clubs.
+  - **Staff moves:** supports moving staff into empty departments, keeps existing roles that match their department, and resolves employers outside the loaded player catalogue.
+  - **Transfers & club pickers:** allows immediate moves of loaned players listed in the reserves of the parent or borrowing club with strict membership verification, rebuilds move club pickers from the full player catalogue, discards stale save results, and sets `ToolsWidth` to `160` for crisp DPI scaling.
+- **In-Match Ability (`27.2.1+2536568` Game Pass):** verified and applied shifted in-match condition and morale struct offsets from the `27.2.1` game binary.
+- **Startup & Runtime Performance:** eliminated eager full-heap work permit scans during load (`TryLocateFast`), parallelized `WorkPermitTable.Scan` and `StaffRepository.LoadAll`, prevented `Competitions.LoadAll` from double-loading players, cached player agent pointers in `PlayerReader` / `PlayerRecord`, shared the primary x64 PE code-section read between hook scanners, deferred inactive `EntityScreen` DataGrid binding until tab activation, single-passed filter dropdown construction, and reused cached data in Clubs → Staff, Staff Move, and Mass Edit.
+- **Stability & Error Handling:** wrapped unprotected `async void` / timer / event handlers to prevent crashes, filtered already-present unique clauses out of the contract Add Clause dropdown, and translated duplicate-clause errors clearly.
+
 ## 1.8.0 (Community Fork — 11/12/2026)
 
 Community fork maintained by `peterfukuba` ([peterfukuba/Football-Manager-27-Editor](https://github.com/peterfukuba/Football-Manager-27-Editor)), based on upstream `v1.5.6` by `Jackhamerp24` ([Jackhamerp24/Football-Manager-27-Editor](https://github.com/Jackhamerp24/Football-Manager-27-Editor)), licensed under **GPL-3.0-or-later**.

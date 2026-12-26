@@ -206,11 +206,18 @@ internal sealed partial class StaffScreen(IScreenHost host, IStaffPanels panels)
     {
         string? oldClub = clubFilter.SelectedItem as string, oldJob = jobFilter.SelectedItem as string;
         var g = SelectedGender();
-        var visible = Rows.Where(r => StaffFilter.MatchesGender(r.Staff, g, excludeWomenClubs: g == Fm27Editor.Core.Offsets.Gender.Men));
-        var clubs = new[] { AllClubs }.Concat(visible.Select(r => r.Club).Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase)).ToArray();
-        var jobs = new[] { AllJobs }.Concat(visible.Select(r => r.Job).Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase)).ToArray();
+        bool excludeWomen = g == Fm27Editor.Core.Offsets.Gender.Men;
+        var clubSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var jobSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < Rows.Count; i++)
+        {
+            var r = Rows[i];
+            if (!StaffFilter.MatchesGender(r.Staff, g, excludeWomenClubs: excludeWomen)) continue;
+            if (!string.IsNullOrWhiteSpace(r.Club)) clubSet.Add(r.Club);
+            if (!string.IsNullOrWhiteSpace(r.Job)) jobSet.Add(r.Job);
+        }
+        var clubs = clubSet.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Prepend(AllClubs).ToArray();
+        var jobs = jobSet.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Prepend(AllJobs).ToArray();
         updatingFilters = true;
         clubFilter.ItemsSource = clubs;
         clubFilter.SelectedIndex = Math.Max(0, Array.IndexOf(clubs, oldClub));

@@ -122,6 +122,7 @@ public class InMatchAbilityTests
     [InlineData("27.1.0+2505117-steam")]
     [InlineData("27.1.0+2505117-gamepass")]
     [InlineData("27.2.0+2531741-gamepass")]
+    [InlineData("27.2.1+2536568-gamepass")]
     public void Windows_profile_reads_live_condition_from_active_replica_and_updates_active_slots(string build)
     {
         var profile = OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", build + ".json"));
@@ -161,6 +162,7 @@ public class InMatchAbilityTests
         var dir = Path.Combine(AppContext.BaseDirectory, "offsets");
         var v271 = OffsetProfile.LoadFile(Path.Combine(dir, "27.1.1+2511875-gamepass.json"));
         var v272 = OffsetProfile.LoadFile(Path.Combine(dir, "27.2.0+2531741-gamepass.json"));
+        var v2721 = OffsetProfile.LoadFile(Path.Combine(dir, "27.2.1+2536568-gamepass.json"));
 
         Assert.NotNull(v271.InMatch);
         Assert.Equal(0x1222, v271.InMatch.InitialCondition);
@@ -175,6 +177,14 @@ public class InMatchAbilityTests
         Assert.Equal(0x1253, v272.InMatch.Morale);
         Assert.Equal(0x480, v272.InMatch.PositionBase);
         Assert.Equal(0x48F, v272.InMatch.AttributeBase);
+
+        Assert.NotNull(v2721.InMatch);
+        Assert.Equal(0x121A, v2721.InMatch.InitialCondition);
+        Assert.Equal(0x2158, v2721.InMatch.Condition);
+        Assert.Equal(0x2204, v2721.InMatch.LiveCondition);
+        Assert.Equal(0x1233, v2721.InMatch.Morale);
+        Assert.Equal(0x480, v2721.InMatch.PositionBase);
+        Assert.Equal(0x48F, v2721.InMatch.AttributeBase);
     }
 
     [Fact]

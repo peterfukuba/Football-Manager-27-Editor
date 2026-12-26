@@ -66,48 +66,105 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
 
     public IReadOnlyList<StaffRecord> LoadAll()
     {
-        using var reads = new BulkReadScope(memory);
-        return new StaffRepository(reads.Memory, profile, moduleBase).LoadAllCore();
-    }
-
-    IReadOnlyList<StaffRecord> LoadAllCore()
-    {
         var s = S;
         ulong root = s.DirectStaffVector ? moduleBase + s.PersonListRootRva : memory.ReadUInt64(moduleBase + s.PersonListRootRva);
         ulong begin = memory.ReadUInt64(root + (ulong)s.PersonListOffset), end = memory.ReadUInt64(root + (ulong)s.PersonListOffset + 8);
         if (root == 0 || begin == 0 || end < begin || (end - begin) % 8 != 0 || (end - begin) / 8 > MaxPersons)
             throw new MemoryAccessException($"Person list looks invalid (begin 0x{begin:X}, end 0x{end:X}); is a save loaded?");
         var raw = memory.Read(begin, (int)(end - begin));
-        if (memory is ReadAheadMemory ram)
-            ram.Prefetch(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(raw), s.DirectStaffVector ? 0x400 : 0x180);
-        var reader = new PlayerReader(memory, profile) { ModuleBase = moduleBase };
-        var result = new List<StaffRecord>();
-        Span<byte> vtable = stackalloc byte[8];
-        for (int i = 0; i < raw.Length; i += 8)
+        int pointerCount = raw.Length / 8;
+        if (memory is IConcurrentMemoryReads && pointerCount >= 2048)
         {
-            ulong entry = BitConverter.ToUInt64(raw, i);
+            var pointers = new ulong[pointerCount];
+            Buffer.BlockCopy(raw, 0, pointers, 0, raw.Length);
+            int workerCount = Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
+            int chunk = (pointerCount + workerCount - 1) / workerCount;
+            var parts = new List<StaffRecord>[workerCount];
+            Parallel.For(0, workerCount, i =>
+            {
+                int start = i * chunk;
+                int count = Math.Min(chunk, pointerCount - start);
+                if (count <= 0) { parts[i] = []; return; }
+                using var reads = new BulkReadScope(memory, pageCount: 2048);
+                parts[i] = new StaffRepository(reads.Memory, profile, moduleBase).LoadSlice(pointers, start, count);
+            });
+            int total = 0;
+            foreach (var part in parts) total += part.Count;
+            var combined = new List<StaffRecord>(total);
+            foreach (var part in parts) combined.AddRange(part);
+            return combined;
+        }
+        using var serialReads = new BulkReadScope(memory);
+        var serialPointers = new ulong[pointerCount];
+        Buffer.BlockCopy(raw, 0, serialPointers, 0, raw.Length);
+        return new StaffRepository(serialReads.Memory, profile, moduleBase).LoadSlice(serialPointers, 0, pointerCount);
+    }
+
+    sealed class DecodeBuffers(StaffOffsets s, OffsetProfile profile)
+    {
+        public readonly int AttrCount = Enum.GetValues<StaffAttribute>().Length;
+        public readonly int RoleCount = Enum.GetValues<StaffRole>().Length;
+        public readonly ManagerAttribute[] ManagerAttrs = Enum.GetValues<ManagerAttribute>();
+        public readonly int BaseStaffEnd = Math.Max(new[]
+        {
+            s.HomeReputation + 2, s.CurrentReputation + 2, s.WorldReputation + 2, s.CurrentAbility + 2, s.PotentialAbility + 2,
+            s.Attributes.Values.Max(a => a.Offset) + 1,
+        }.Max(), StaffReadSize);
+        public readonly int ManagerStaffEnd = Math.Max(new[]
+        {
+            s.HomeReputation + 2, s.CurrentReputation + 2, s.WorldReputation + 2, s.CurrentAbility + 2, s.PotentialAbility + 2,
+            s.Attributes.Values.Max(a => a.Offset) + 1,
+            s.ManagerAttributes.Count > 0 ? s.ManagerAttributes.Values.Max() + 1 : 0,
+            s.ManagerUnlockables is { } unlockables ? unlockables.Flags + sizeof(uint) : 0,
+        }.Max(), StaffReadSize);
+        public readonly int PersonEnd = Math.Max(new[]
+        {
+            s.Id + 4, s.FullName + 8, s.FirstName + 8, s.LastName + 8, s.CommonName + 8, s.Nation + 8,
+            s.Personality + 8, s.DateOfBirth + 4, s.Job + 8,
+            profile.Relations is { PersonGender: { } g } ? g + 1 : 0,
+        }.Max(), 0xB0);
+        public readonly int ExtraEnd = s.PersonDetails is { } d
+            ? new[] { d.Caps + 2, d.Goals + 2, d.License + 1, d.Roles + 8 }.Max() : 0;
+        public byte[]? StaffBase;
+        public byte[]? StaffManager;
+        public byte[]? Person;
+        public byte[]? Job;
+        public byte[]? Extra;
+        public byte[]? RoleScratch;
+        public byte[]? Team;
+    }
+
+    List<StaffRecord> LoadSlice(ulong[] pointers, int start, int count)
+    {
+        var s = S;
+        var slice = pointers.AsSpan(start, count);
+        if (memory is ReadAheadMemory ram)
+            ram.Prefetch(slice, s.DirectStaffVector ? 0x400 : 0x180);
+        var kindMap = new Dictionary<ulong, StaffKind>(s.Kinds.Count);
+        foreach (var k in s.Kinds)
+            kindMap[moduleBase + (s.DirectStaffVector ? k.StaffVtableRva : k.PersonVtableRva)] = k;
+        var reader = new PlayerReader(memory, profile) { ModuleBase = moduleBase };
+        var buffers = new DecodeBuffers(s, profile);
+        var result = new List<StaffRecord>(count / 4);
+        Span<byte> vtable = stackalloc byte[8];
+        for (int i = 0; i < slice.Length; i++)
+        {
+            ulong entry = slice[i];
             if (entry == 0 || !memory.TryRead(entry, vtable)) continue;
             ulong vt = BitConverter.ToUInt64(vtable);
-            StaffKind? kind;
+            if (!kindMap.TryGetValue(vt, out var kind)) continue;
             ulong person, staff;
             if (s.DirectStaffVector)
             {
-                // The vector holds staff objects (Mac): the staff part starts at the entry and the person part sits
-                // kind.PersonAnchor bytes above it (0 for ordinary staff, 0x340 for human managers).
-                kind = s.Kinds.FirstOrDefault(k => moduleBase + k.StaffVtableRva == vt);
-                if (kind is null) continue;
                 staff = entry;
                 person = entry + (ulong)kind.DirectPersonDelta;
             }
             else
             {
-                // The vector holds person parts (Steam): the staff part sits kind.StaffPart bytes below the entry.
-                kind = s.Kinds.FirstOrDefault(k => moduleBase + k.PersonVtableRva == vt);
-                if (kind is null) continue;
                 staff = entry - (ulong)kind.StaffPart;
                 person = entry + (ulong)(kind.PersonAnchor ?? 0);
             }
-            if (Decode(person, staff, kind, reader) is { } r) result.Add(r);
+            if (Decode(person, staff, kind, reader, buffers) is { } r) result.Add(r);
         }
         return result;
     }
@@ -138,36 +195,30 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
         return null;
     }
 
-    StaffRecord? Decode(ulong person, ulong staff, StaffKind kind, PlayerReader reader)
+    StaffRecord? Decode(ulong person, ulong staff, StaffKind kind, PlayerReader reader, DecodeBuffers? buffers = null)
     {
         var s = S;
         if (person == 0 || staff == 0) return null;
+        buffers ??= new DecodeBuffers(s, profile);
         // The staff part holds CA/PA, reputations and the attributes (and the manager attributes on the manager kind);
         // read only as far as the profile maps it.
-        int staffEnd = new[]
-        {
-            s.HomeReputation + 2, s.CurrentReputation + 2, s.WorldReputation + 2, s.CurrentAbility + 2, s.PotentialAbility + 2,
-            s.Attributes.Values.Max(a => a.Offset) + 1,
-            kind.Manager && s.ManagerAttributes.Count > 0 ? s.ManagerAttributes.Values.Max() + 1 : 0,
-            kind.Manager && s.ManagerUnlockables is { } unlockables ? unlockables.Flags + sizeof(uint) : 0,
-        }.Max();
-        var st = new byte[Math.Max(staffEnd, StaffReadSize)];
+        var st = kind.Manager
+            ? (buffers.StaffManager ??= new byte[buffers.ManagerStaffEnd])
+            : (buffers.StaffBase ??= new byte[buffers.BaseStaffEnd]);
         if (!memory.TryRead(staff, st) || BitConverter.ToUInt64(st) != moduleBase + kind.StaffVtableRva) return null;
         // The person part holds ID, names, nation, personality, birth date and the job record. On the direct builds it
         // need not carry the person vtable at its anchor (the staff vtable is the identity), so the caller has already
         // matched the class; on the person-vector builds the vtable is read here and must match.
-        int personEnd = new[]
-        {
-            s.Id + 4, s.FullName + 8, s.FirstName + 8, s.LastName + 8, s.CommonName + 8, s.Nation + 8,
-            s.Personality + 8, s.DateOfBirth + 4, s.Job + 8,
-            profile.Relations is { PersonGender: { } g } ? g + 1 : 0,
-        }.Max();
-        var p = new byte[Math.Max(personEnd, 0xB0)];
+        var p = buffers.Person ??= new byte[buffers.PersonEnd];
         if (!memory.TryRead(person, p)) return null;
         if (!s.DirectStaffVector && BitConverter.ToUInt64(p) != moduleBase + kind.PersonVtableRva) return null;
-        byte[]? manager = kind.Manager
-            ? Enum.GetValues<ManagerAttribute>().Select(a => s.ManagerAttributes.TryGetValue(a, out int o) && o < st.Length ? st[o] : (byte)0).ToArray()
-            : null;
+        byte[]? manager = null;
+        if (kind.Manager)
+        {
+            manager = new byte[buffers.ManagerAttrs.Length];
+            for (int i = 0; i < buffers.ManagerAttrs.Length; i++)
+                manager[i] = s.ManagerAttributes.TryGetValue(buffers.ManagerAttrs[i], out int o) && o < st.Length ? st[o] : (byte)0;
+        }
         ManagerUnlockableState? unlockableState = null;
         if (kind.Manager && s.ManagerUnlockables is { } layout)
         {
@@ -177,7 +228,7 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
                 layout.SquadNumbersAnytime is { } numbers ? (raw & numbers) != 0 : null);
         }
 
-        var attrs = new byte[Enum.GetValues<StaffAttribute>().Length];
+        var attrs = new byte[buffers.AttrCount];
         foreach (var (a, (off, scaled)) in s.Attributes)
         {
             byte v = st[off];
@@ -188,7 +239,7 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
         string? teamName = null;
         ulong teamAddress = 0;
         ulong job = BitConverter.ToUInt64(p, s.Job);
-        var jb = new byte[JobReadSize];
+        var jb = buffers.Job ??= new byte[JobReadSize];
         if (job != 0 && memory.TryRead(job, jb) && BitConverter.ToUInt64(jb, s.JobPerson) == person + (ulong)s.JobPersonAnchor)
         {
             jobCode = jb[s.JobCode]; // one byte: Touch keeps a flag (0x10) in the byte above (Head of Youth Development read as 0x1040)
@@ -196,22 +247,26 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
             {
                 ulong team = teamAddress = BitConverter.ToUInt64(jb, s.JobTeam);
                 club = reader.ClubOfTeam(team, c);
-                teamName = ReadTeamName(team, club);
+                teamName = ReadTeamName(team, club, buffers);
             }
         }
         int day = BitConverter.ToUInt16(p, s.DateOfBirth) & 0x1FF, year = BitConverter.ToInt16(p, s.DateOfBirth + 2);
         var details = s.PersonDetails is { } d && d.PersonVtableRva == kind.PersonVtableRva ? d : null;
         // Caps, goals, licence and the roles pointer sit past the main person read; read them only for the measured kind.
-        int extraEnd = details is null ? 0 : new[] { details.Caps + 2, details.Goals + 2, details.License + 1, details.Roles + 8 }.Max();
-        var extra = new byte[extraEnd];
-        if (details is not null && !memory.TryRead(person, extra)) details = null;
-        ulong rolesAddress = details is null ? 0 : BitConverter.ToUInt64(extra, details.Roles);
+        byte[]? extra = null;
+        if (details is not null)
+        {
+            extra = buffers.Extra ??= new byte[buffers.ExtraEnd];
+            if (!memory.TryRead(person, extra)) details = null;
+        }
+        ulong rolesAddress = details is null ? 0 : BitConverter.ToUInt64(extra!, details.Roles);
         byte[]? roles = null;
         bool rolesKnown = details is not null;
         if (rolesAddress != 0)
         {
-            var r = new byte[Enum.GetValues<StaffRole>().Length];
-            if (memory.TryRead(rolesAddress, r) && r.All(b => b is >= 1 and <= 20)) roles = r; else { rolesAddress = 0; rolesKnown = false; }
+            var r = buffers.RoleScratch ??= new byte[buffers.RoleCount];
+            if (memory.TryRead(rolesAddress, r) && r.All(b => b is >= 1 and <= 20)) roles = r.ToArray();
+            else { rolesAddress = 0; rolesKnown = false; }
         }
         return new StaffRecord
         {
@@ -241,9 +296,9 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
             Kind = kind,
             ManagerAttributes = manager,
             ManagerUnlockables = unlockableState,
-            Caps = details is null ? null : BitConverter.ToInt16(extra, details.Caps),
-            Goals = details is null ? null : BitConverter.ToInt16(extra, details.Goals),
-            License = details is null ? null : (StaffLicense)(sbyte)extra[details.License],
+            Caps = details is null ? null : BitConverter.ToInt16(extra!, details.Caps),
+            Goals = details is null ? null : BitConverter.ToInt16(extra!, details.Goals),
+            License = details is null ? null : (StaffLicense)(sbyte)extra![details.License],
             RolesAddress = rolesAddress,
             Roles = roles,
             RcaInput = rolesKnown ? RcaInputFrom(st, roles) : null,
@@ -261,12 +316,12 @@ public sealed class StaffRepository(IProcessMemory memory, OffsetProfile profile
 
     Dictionary<StaffAttribute, (int Index, int Scale)>? rcaFields;
 
-    string? ReadTeamName(ulong team, ClubInfo? club)
+    string? ReadTeamName(ulong team, ClubInfo? club, DecodeBuffers buffers)
     {
         if (team == 0 || club is null || string.IsNullOrEmpty(club.DisplayName) || profile.Team is not { } t ||
             t.Classification is not { } typeOffset || t.AgeLimit is not { } ageOffset ||
             typeOffset < 0 || typeOffset > 0x3C || ageOffset < 0 || ageOffset >= 0x40) return null;
-        var bytes = new byte[0x40];
+        var bytes = buffers.Team ??= new byte[0x40];
         if (!memory.TryRead(team, bytes) || BitConverter.ToUInt64(bytes) != moduleBase + t.VtableRva) return null;
         int type = BitConverter.ToInt32(bytes, typeOffset);
         byte age = bytes[ageOffset];

@@ -242,8 +242,46 @@ public class AgentTests
         svc.Apply(plan, w.Allocate);
 
         var dir = new AgentDirectory(w.Memory, Module, ModuleSize, w.Profile.Agents, w.Profile.GlobalArrays);
-        var all = dir.ReadAll([w.Player], w.Profile);
+        var freshPlayer = new PlayerRepository(w.Memory, w.Profile, Module).Reload(w.PlayerAddr)!;
+        var all = dir.ReadAll([freshPlayer], w.Profile);
         Assert.Contains(all, a => a.Address == w.AgentB && a.DisplayName == "Eddie Bird");
         Assert.Contains(all, a => a.Address == adjacentZeroClientAgent && a.DisplayName == "Solo Agent" && a.ClientCount == 0);
+    }
+
+    [Fact]
+    public void AgentDirectory_uses_cached_player_AgentAddress_without_reading_player_slot()
+    {
+        var w = new World("27.0.1+2494687-gamepass.json", playerStartsWithAgent: false);
+        w.CorruptGlobalAgentsSlotAndAddContiguousChunk(w.AgentB + 0xE0, 0x12000000);
+        var probe = new CountingReadMemory(w.Memory);
+        var dir = new AgentDirectory(probe, Module, ModuleSize, w.Profile.Agents, w.Profile.GlobalArrays);
+        var slot = PersonOwner.Of(w.Player, w.Profile).At(dir.PlayerAgentOffset);
+        var cachedPlayer = new PlayerRecord
+        {
+            Address = w.Player.Address,
+            VtableRva = w.Player.VtableRva,
+            Id = w.Player.Id,
+            CurrentAbility = w.Player.CurrentAbility,
+            PotentialAbility = w.Player.PotentialAbility,
+            HomeReputation = w.Player.HomeReputation,
+            CurrentReputation = w.Player.CurrentReputation,
+            WorldReputation = w.Player.WorldReputation,
+            Height = w.Player.Height,
+            RawAttributes = w.Player.RawAttributes,
+            AttributeScale = w.Player.AttributeScale,
+            Positions = w.Player.Positions,
+            Personality = w.Player.Personality,
+            AgentAddress = w.AgentB,
+        };
+        var all = dir.ReadAll([cachedPlayer], w.Profile);
+        Assert.Contains(all, a => a.Address == w.AgentB);
+        Assert.DoesNotContain(slot, probe.ReadAddresses);
+    }
+
+    sealed class CountingReadMemory(IProcessMemory inner) : IProcessMemory
+    {
+        public HashSet<ulong> ReadAddresses { get; } = [];
+        public bool TryRead(ulong address, Span<byte> buffer) { ReadAddresses.Add(address); return inner.TryRead(address, buffer); }
+        public bool TryWrite(ulong address, ReadOnlySpan<byte> data) => inner.TryWrite(address, data);
     }
 }

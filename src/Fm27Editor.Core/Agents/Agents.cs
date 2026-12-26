@@ -177,9 +177,14 @@ public sealed class AgentDirectory(
         var seeds = new HashSet<ulong>();
         foreach (var player in players)
         {
-            ulong slot = PersonOwner.Of(player, profile).At(PlayerAgentOffset);
-            if (!memory.TryRead(slot, ptrBuf)) continue;
-            ulong addr = BitConverter.ToUInt64(ptrBuf);
+            ulong addr;
+            if (player.AgentAddress is { } cached) addr = cached;
+            else
+            {
+                ulong slot = PersonOwner.Of(player, profile).At(PlayerAgentOffset);
+                if (!memory.TryRead(slot, ptrBuf)) continue;
+                addr = BitConverter.ToUInt64(ptrBuf);
+            }
             if (addr != 0) seeds.Add(addr);
         }
         if (seeds.Count == 0) return [];

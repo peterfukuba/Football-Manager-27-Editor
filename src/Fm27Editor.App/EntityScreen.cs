@@ -107,6 +107,7 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
     protected readonly ContentControl RailHost = new() { Width = 168, Margin = new Thickness(12, 0, 0, 10) };
     protected virtual bool HasRail => false;
     protected readonly Dictionary<ulong, TDraft> Drafts = [];
+    IReadOnlyList<TRow>? pendingItemsSource;
     bool active;
     bool hasLoaded, loadAttempted;
     Exception? loadError;
@@ -240,6 +241,11 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
                 bool now = ReferenceEquals(Host.SelectedNav, nav);
                 if (now == active) return;
                 active = now;
+                if (now && pendingItemsSource is { } pending)
+                {
+                    pendingItemsSource = null;
+                    ListGrid.ItemsSource = pending;
+                }
                 if (now && !loadAttempted && !Host.IsLoading && Host.Backend.State.Status == ConnectionStatus.Connected) await LoadAsync();
                 else if (now && loadError is { } error) Host.SetStatus(UserMessage.For(error));
             }
@@ -280,6 +286,7 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
         Drafts.Clear();
         Selected = null;
         SaveButton = null;
+        pendingItemsSource = null;
         ListGrid.ItemsSource = null;
         HeaderHost.Content = null;
         RailHost.Content = null;
@@ -304,7 +311,7 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
     protected virtual void RowsLoaded() { }
 
     /// <summary>The rows the list shows now (after search and filters).</summary>
-    public IReadOnlyList<TRow> Visible => ListGrid.ItemsSource as IReadOnlyList<TRow> ?? Rows;
+    public IReadOnlyList<TRow> Visible => pendingItemsSource ?? ListGrid.ItemsSource as IReadOnlyList<TRow> ?? Rows;
 
     /// <summary>Loads the rows again from live memory for an explicit refresh.</summary>
     public async Task LoadAsync()
@@ -377,12 +384,20 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
 
     void ShowFiltered(IReadOnlyList<TRow> filtered, TRecord? keep, bool reportStatus)
     {
-        ListGrid.ItemsSource = filtered;
-        if (keep is not null)
+        if (active)
         {
-            ulong kept = AddressOf(keep);
-            if (filtered.FirstOrDefault(r => AddressOf(RecordOf(r)) == kept) is { } same)
-                ListGrid.SelectedItem = same;
+            pendingItemsSource = null;
+            ListGrid.ItemsSource = filtered;
+            if (keep is not null)
+            {
+                ulong kept = AddressOf(keep);
+                if (filtered.FirstOrDefault(r => AddressOf(RecordOf(r)) == kept) is { } same)
+                    ListGrid.SelectedItem = same;
+            }
+        }
+        else
+        {
+            pendingItemsSource = filtered;
         }
         if (reportStatus && Rows.Count > 0)
             Host.SetStatus(filtered.Count == Rows.Count ? LoadedMessage(Rows.Count) : FilteredMessage(filtered.Count, Rows.Count));
@@ -569,7 +584,7 @@ internal abstract class EntityScreen<TRecord, TRow, TDraft> : IEntityScreen
                 Selected = fresh;
                 Rows = Rows.Select(r => AddressOf(RecordOf(r)) == address ? Refresh(r, fresh) : r).ToList();
                 Filter(reportStatus: false);
-                ListGrid.SelectedItem = (ListGrid.ItemsSource as IEnumerable<TRow>)?.FirstOrDefault(r => AddressOf(RecordOf(r)) == address);
+                ListGrid.SelectedItem = (pendingItemsSource ?? ListGrid.ItemsSource as IEnumerable<TRow>)?.FirstOrDefault(r => AddressOf(RecordOf(r)) == address);
             }
             Render();
         }

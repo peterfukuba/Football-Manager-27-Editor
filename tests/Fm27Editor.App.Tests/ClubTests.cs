@@ -122,6 +122,7 @@ public sealed class ClubTests
         Assert.Equal(
             [
                 ClubSection.Information,
+                ClubSection.TeamStatus,      // the editor's own; FMRTE has no such page
                 ClubSection.Squads,
                 ClubSection.YouthIntake,     // FMRTE: right after Squads
                 ClubSection.ClubVision,
@@ -138,6 +139,7 @@ public sealed class ClubTests
         Assert.Equal(
             [
                 "Information",
+                "Team Status",
                 "Squads",
                 "Youth Intake",
                 "Club Vision",

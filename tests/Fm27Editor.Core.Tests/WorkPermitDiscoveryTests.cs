@@ -128,6 +128,34 @@ public class WorkPermitDiscoveryTests
         Assert.Equal(2, world.Memory.BatchRequests.Count(r => r == (table.Begin, 8)));
     }
 
+    [Fact]
+    public void TryLocateFast_returns_null_without_scanning_heap_when_transfer_manager_misses()
+    {
+        var world = new DiscoveryWorld();
+        world.AddTable(0, 100);
+        Assert.Null(world.Table().TryLocateFast());
+        Assert.Empty(world.Memory.Reads);
+    }
+
+    [Fact]
+    public void Parallel_scan_selects_the_largest_valid_table_across_concurrent_chunks()
+    {
+        var world = new DiscoveryWorld();
+        world.AddTable(0, 100);
+        var winner = world.AddTable(32, 200);
+        world.Raw.Map(0x100000 + 65536, 0x800000 - 65536);
+        var concurrent = new ConcurrentProbe(world.Memory, new MemoryRegion(0x100000, 0x800000, false));
+        var table = new WorkPermitTable(concurrent, new TestWorld().Profile, TestWorld.ModuleBase);
+        Assert.Equal(winner.Header, table.Locate());
+    }
+
+    sealed class ConcurrentProbe(Probe inner, MemoryRegion region) : IProcessMemory, IMemoryRegions, IConcurrentMemoryReads
+    {
+        public bool TryRead(ulong address, Span<byte> buffer) => inner.TryRead(address, buffer);
+        public bool TryWrite(ulong address, ReadOnlySpan<byte> data) => throw new NotSupportedException();
+        public IEnumerable<MemoryRegion> EnumerateWritableRegions(ulong imageStart = 0, ulong imageEnd = 0) => [region];
+    }
+
     sealed class DiscoveryWorld
     {
         const ulong HeaderPage = 0x100000, Nation = 0x110000;

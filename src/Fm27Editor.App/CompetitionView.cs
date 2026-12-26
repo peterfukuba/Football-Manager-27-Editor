@@ -82,7 +82,7 @@ internal sealed class CompetitionScreen(IScreenHost host)
     /// <summary>Rules the game applies to the match squad rather than the registered squad.</summary>
     static readonly HashSet<int> MatchRuleCodes = [0x02, 0x04, 0x3E, 0x40, 0xCF, 0x1B4];
 
-    static string RuleLabel(int code, bool? isMinimum)
+    internal static string RuleLabel(int code, bool? isMinimum)
     {
         string label = CommonRuleLabels.TryGetValue(code, out var fmrte)
             ? Loc.S(fmrte)

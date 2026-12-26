@@ -1097,13 +1097,8 @@ public sealed partial class MainWindow
         : new string(text.Normalize(System.Text.NormalizationForm.FormD).Where(c => char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray()).ToLowerInvariant();
 
     /// <summary>Matches "man utd" against "Manchester United": every token must appear or start a word.</summary>
-    bool MatchesLoose(string? text, string[] tokens)
-    {
-        if (string.IsNullOrEmpty(text)) return false;
-        var folded = FoldCached(text);
-        var words = folded.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return tokens.All(t => folded.Contains(t, StringComparison.Ordinal) || words.Any(w => w.StartsWith(t, StringComparison.Ordinal)));
-    }
+    static bool MatchesLooseFolded(string folded, string[] words, string[] tokens) =>
+        tokens.All(t => folded.Contains(t, StringComparison.Ordinal) || words.Any(w => w.StartsWith(t, StringComparison.Ordinal)));
 
     async void RunUnifiedSearch()
     {
@@ -1148,7 +1143,7 @@ public sealed partial class MainWindow
             var words = folded.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (words.Any(w => w.StartsWith(q, StringComparison.Ordinal))) return 65;
             if (words.Any(w => w == q)) return 55;
-            if (qTokens.Length > 1 && MatchesLoose(text, qTokens)) return 45;
+            if (qTokens.Length > 1 && MatchesLooseFolded(folded, words, qTokens)) return 45;
             if (folded.Contains(q, StringComparison.Ordinal)) return 20;
             return -1;
         }
@@ -1583,8 +1578,7 @@ public sealed partial class MainWindow
         try
         {
             var session = backend.Session;
-            var players = rows;
-            var clubs = clubCache ?? await Task.Run(() => session.LoadClubs(players.OfType<PlayerRecord>().ToArray()));
+            var clubs = clubCache ?? await Task.Run(() => session.LoadClubs(session.Players.LoadAll()));
             if (busy || backend.SaveChanged || requestGeneration != generation) return;
             clubCache = clubs;
             var club = clubs.FirstOrDefault(c => c.Address == address);

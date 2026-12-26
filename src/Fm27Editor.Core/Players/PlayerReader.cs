@@ -70,6 +70,10 @@ public sealed class PlayerReader(IProcessMemory memory, OffsetProfile profile)
             TreatedAsNonEuInItaly = ReadDirect(PlayerField.TreatedAsNonEuInItaly, obj),
             PreferredMoveBits = profile.PreferredMoves is { } moveOffset && moveOffset >= 0 && moveOffset <= obj.Length - sizeof(ulong)
                 ? BitConverter.ToUInt64(obj[moveOffset..]) : null,
+            AgentAddress = Agents.AgentDirectory.Supported(profile.Agents)
+                && (profile.Agents?.PlayerAgent ?? 0x398) is var agentOff
+                && agentOff >= 0 && agentOff <= obj.Length - sizeof(ulong)
+                ? BitConverter.ToUInt64(obj[agentOff..]) : null,
             PendingContractAddress = profile.PendingContract is { } pc ? U64(obj, pc.PlayerPointer) : 0,
             RawAttributes = attrs,
             AttributeScale = profile.AttributeScale,

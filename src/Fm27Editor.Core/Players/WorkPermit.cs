@@ -77,6 +77,20 @@ public sealed class WorkPermitTable(IProcessMemory memory, OffsetProfile profile
     /// <summary>Forgets the located header (a new save moves it).</summary>
     public static void Forget() => header = null;
 
+    /// <summary>Fast-path lookup: checks cached header and TransferManager without running a full-heap scan.</summary>
+    public ulong? TryLocateFast()
+    {
+        if (knownHeader is { } given) return given;
+        if (header is { } known && Valid(known)) return known;
+        try
+        {
+            if (FindInTransferManager() is { } managerHeader) return (header = managerHeader).Value;
+        }
+        catch (StaleObjectException) { return null; }
+        catch (MemoryAccessException) { return null; }
+        return null;
+    }
+
     /// <summary>Address of the vector header (begin, end, capacity), found by scanning the heap on first use.</summary>
     public ulong Locate()
     {
@@ -84,16 +98,27 @@ public sealed class WorkPermitTable(IProcessMemory memory, OffsetProfile profile
         if (header is { } known && Valid(known)) return known;
         if (FindInTransferManager() is { } managerHeader) return (header = managerHeader).Value;
         if (memory is not IMemoryRegions regions) throw new InvalidOperationException("The permit table can only be found in a live game");
-        var found = Scan(regions.EnumerateWritableRegions(moduleBase, moduleBase + 1));
-        if (found.Address == 0) throw new InvalidOperationException("The work permit table was not found; is a save loaded?");
-        // Read-ahead is local to discovery. The game can reallocate a vector while the scan runs: publish
-        // only the same header, checked once more against live records with no cached bytes.
+        var writable = regions.EnumerateWritableRegions(moduleBase, moduleBase + 1).Where(r => !r.IsModuleData).ToArray();
         Span<byte> live = stackalloc byte[24];
-        if (!memory.TryRead(found.Address, live) || BitConverter.ToUInt64(live) != found.Begin ||
-            BitConverter.ToUInt64(live[8..]) != found.End || BitConverter.ToUInt64(live[16..]) != found.Capacity ||
-            !Valid(found.Address))
-            throw new StaleObjectException("The work permit table changed while it was being located; load the game data again");
-        return (header = found.Address).Value;
+        bool sawStale = false;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var found = Scan(writable);
+            if (found.Address == 0)
+            {
+                if (sawStale)
+                    throw new StaleObjectException("The work permit table changed while it was being located; load the game data again");
+                throw new InvalidOperationException("The work permit table was not found; is a save loaded?");
+            }
+            // Read-ahead is local to discovery. The game can reallocate a vector while the scan runs: publish
+            // only the same header, checked once more against live records with no cached bytes.
+            if (memory.TryRead(found.Address, live) && BitConverter.ToUInt64(live) == found.Begin &&
+                BitConverter.ToUInt64(live[8..]) == found.End && BitConverter.ToUInt64(live[16..]) == found.Capacity &&
+                Valid(found.Address))
+                return (header = found.Address).Value;
+            sawStale = true;
+        }
+        throw new StaleObjectException("The work permit table changed while it was being located; load the game data again");
     }
 
     ulong? FindInTransferManager()
@@ -182,50 +207,148 @@ public sealed class WorkPermitTable(IProcessMemory memory, OffsetProfile profile
         begin >= 0x10000 && end > begin && capacity >= end && (end - begin) % 8 == 0 &&
         (end - begin) / 8 is >= 100 and <= 200_000 && (capacity - begin) / 8 <= 400_000;
 
-    (ulong Address, ulong Begin, ulong End, ulong Capacity) Scan(IEnumerable<MemoryRegion> mapped)
+    (ulong Address, ulong Begin, ulong End, ulong Capacity) Scan(IReadOnlyList<MemoryRegion> mapped)
     {
-        ulong best = 0; int bestCount = 0;
-        (ulong Begin, ulong End, ulong Capacity) bestVector = default;
-        using var candidates = new BulkReadScope(memory, pageCount: 4096, failedPageHintCount: 16384);
-        var checkedNations = new HashSet<ulong>();
-        var buffer = new byte[1 << 22];
-        var pending = new List<PermitCandidate>(CandidateBatchSize);
-        var firstSamples = new FirstSampleBatch(memory, moduleBase + N.VtableRva, checkedNations);
-        foreach (var region in mapped.Where(r => !r.IsModuleData))
-            for (ulong offset = 0; offset < region.Size; offset += (ulong)buffer.Length - 32)
+        const int ChunkSize = 1 << 22;
+        if (memory is IConcurrentMemoryReads && mapped.Count > 0)
+        {
+            var chunks = new List<(ulong Start, int Length)>(mapped.Count);
+            foreach (var region in mapped)
             {
-                int length = (int)Math.Min((ulong)buffer.Length, region.Size - offset);
-                if (!memory.TryRead(region.Start + offset, buffer.AsSpan(0, length))) break;
-                for (int i = 0; i + 24 <= length; i += 8)
+                if (region.IsModuleData || region.IsGuard || region.Size < 24) continue;
+                for (ulong offset = 0; offset < region.Size; offset += ChunkSize - 32)
                 {
-                    ulong b = BitConverter.ToUInt64(buffer, i), e = BitConverter.ToUInt64(buffer, i + 8), c = BitConverter.ToUInt64(buffer, i + 16);
-                    if (!CandidateShape(b, e, c)) continue;
-                    int count = (int)((e - b) / 8);
-                    // The scan already holds the header. A shorter/tied vector cannot replace the first largest
-                    // valid table, so neither it nor a duplicate of that vector needs remote validation again.
-                    if (count <= bestCount) continue;
-                    ulong at = region.Start + offset + (ulong)i;
-                    pending.Add(new(at, b, e, c, count));
-                    if (pending.Count == CandidateBatchSize) ValidatePending();
+                    int length = (int)Math.Min((ulong)ChunkSize, region.Size - offset);
+                    if (length >= 24) chunks.Add((region.Start + offset, length));
+                    if (region.Size - offset <= ChunkSize) break;
                 }
             }
-        ValidatePending();
+            if (chunks.Count > 1)
+            {
+                int workerCount = Math.Min(Math.Clamp(Environment.ProcessorCount, 4, 8), chunks.Count);
+                var workerBest = new (ulong Address, ulong Begin, ulong End, ulong Capacity, int Count)[workerCount];
+                int nextChunk = -1;
+                var workers = Enumerable.Range(0, workerCount).Select(wi => Task.Factory.StartNew(() =>
+                {
+                    using var candidates = new BulkReadScope(memory, pageCount: 2048, failedPageHintCount: 8192);
+                    var checkedNations = new HashSet<ulong>();
+                    var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ChunkSize);
+                    var pending = new List<PermitCandidate>(CandidateBatchSize);
+                    var firstSamples = new FirstSampleBatch(memory, moduleBase + N.VtableRva, checkedNations);
+                    ulong localBest = 0; int localBestCount = 0;
+                    (ulong Begin, ulong End, ulong Capacity) localBestVec = default;
+
+                    void ValidatePending()
+                    {
+                        if (pending.Count == 0) return;
+                        var plausible = firstSamples.Validate(pending);
+                        for (int i = 0; i < pending.Count; i++)
+                        {
+                            var candidate = pending[i];
+                            if (!plausible[i] || candidate.Count <= localBestCount ||
+                                !ValidCandidate(candidates.Memory, candidate.Begin, candidate.Count, checkedNations)) continue;
+                            localBest = candidate.Address;
+                            localBestCount = candidate.Count;
+                            localBestVec = (candidate.Begin, candidate.End, candidate.Capacity);
+                        }
+                        pending.Clear();
+                    }
+
+                    try
+                    {
+                        int idx;
+                        while ((idx = Interlocked.Increment(ref nextChunk)) < chunks.Count)
+                        {
+                            var (start, length) = chunks[idx];
+                            if (memory.TryRead(start, buffer.AsSpan(0, length)))
+                            {
+                                ScanSlice(start, buffer, length);
+                            }
+                            else
+                            {
+                                for (int page = 0; page < length; page += 4096)
+                                {
+                                    int pageLen = Math.Min(4096, length - page);
+                                    if (pageLen < 24 || !memory.TryRead(start + (ulong)page, buffer.AsSpan(page, pageLen))) continue;
+                                    ScanSlice(start + (ulong)page, buffer.AsSpan(page, pageLen), pageLen);
+                                }
+                            }
+                        }
+                        ValidatePending();
+
+                        void ScanSlice(ulong baseAddr, ReadOnlySpan<byte> data, int sliceLen)
+                        {
+                            for (int i = 0; i + 24 <= sliceLen; i += 8)
+                            {
+                                ulong b = BitConverter.ToUInt64(data[i..]), e = BitConverter.ToUInt64(data[(i + 8)..]), c = BitConverter.ToUInt64(data[(i + 16)..]);
+                                if (!CandidateShape(b, e, c)) continue;
+                                int count = (int)((e - b) / 8);
+                                if (count <= localBestCount) continue;
+                                pending.Add(new(baseAddr + (ulong)i, b, e, c, count));
+                                if (pending.Count == CandidateBatchSize) ValidatePending();
+                            }
+                        }
+                    }
+                    finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
+                    workerBest[wi] = (localBest, localBestVec.Begin, localBestVec.End, localBestVec.Capacity, localBestCount);
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+                Task.WaitAll(workers);
+                var bestHit = workerBest[0];
+                for (int i = 1; i < workerBest.Length; i++)
+                {
+                    var cur = workerBest[i];
+                    if (cur.Count > bestHit.Count || (cur.Count == bestHit.Count && cur.Count > 0 && cur.Address < bestHit.Address))
+                        bestHit = cur;
+                }
+                return (bestHit.Address, bestHit.Begin, bestHit.End, bestHit.Capacity);
+            }
+        }
+
+        ulong best = 0; int bestCount = 0;
+        (ulong Begin, ulong End, ulong Capacity) bestVector = default;
+        using var serialCandidates = new BulkReadScope(memory, pageCount: 4096, failedPageHintCount: 16384);
+        var serialCheckedNations = new HashSet<ulong>();
+        var serialBuffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ChunkSize);
+        var serialPending = new List<PermitCandidate>(CandidateBatchSize);
+        var serialFirstSamples = new FirstSampleBatch(memory, moduleBase + N.VtableRva, serialCheckedNations);
+        try
+        {
+            foreach (var region in mapped.Where(r => !r.IsModuleData && !r.IsGuard))
+                for (ulong offset = 0; offset < region.Size; offset += (ulong)ChunkSize - 32)
+                {
+                    int length = (int)Math.Min((ulong)ChunkSize, region.Size - offset);
+                    if (!memory.TryRead(region.Start + offset, serialBuffer.AsSpan(0, length))) break;
+                    for (int i = 0; i + 24 <= length; i += 8)
+                    {
+                        ulong b = BitConverter.ToUInt64(serialBuffer, i), e = BitConverter.ToUInt64(serialBuffer, i + 8), c = BitConverter.ToUInt64(serialBuffer, i + 16);
+                        if (!CandidateShape(b, e, c)) continue;
+                        int count = (int)((e - b) / 8);
+                        if (count <= bestCount) continue;
+                        ulong at = region.Start + offset + (ulong)i;
+                        serialPending.Add(new(at, b, e, c, count));
+                        if (serialPending.Count == CandidateBatchSize) ValidateSerialPending();
+                    }
+                    if (region.Size - offset <= ChunkSize) break;
+                }
+            ValidateSerialPending();
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(serialBuffer); }
         return (best, bestVector.Begin, bestVector.End, bestVector.Capacity);
 
-        void ValidatePending()
+        void ValidateSerialPending()
         {
-            if (pending.Count == 0) return;
-            var plausible = firstSamples.Validate(pending);
-            for (int i = 0; i < pending.Count; i++)
+            if (serialPending.Count == 0) return;
+            var plausible = serialFirstSamples.Validate(serialPending);
+            for (int i = 0; i < serialPending.Count; i++)
             {
-                var candidate = pending[i];
+                var candidate = serialPending[i];
                 if (!plausible[i] || candidate.Count <= bestCount ||
-                    !ValidCandidate(candidates.Memory, candidate.Begin, candidate.Count, checkedNations)) continue;
+                    !ValidCandidate(serialCandidates.Memory, candidate.Begin, candidate.Count, serialCheckedNations)) continue;
                 best = candidate.Address;
                 bestCount = candidate.Count;
                 bestVector = (candidate.Begin, candidate.End, candidate.Capacity);
             }
-            pending.Clear();
+            serialPending.Clear();
         }
     }
 

@@ -1,3 +1,4 @@
+using Fm27Editor.Core.Memory;
 using Fm27Editor.Core.Players;
 using Fm27Editor.Core.Staff;
 
@@ -253,5 +254,39 @@ public class StaffTests
     {
         Assert.True(_w.Memory.TryWrite(Obj, BitConverter.GetBytes(TestWorld.ModuleBase + 0x4CC086C)));
         Assert.Empty(Repo().LoadAll());
+    }
+
+    [Fact]
+    public void Parallel_LoadAll_preserves_order_and_produces_independent_record_arrays()
+    {
+        const int Count = 2050;
+        const ulong Base = 0x7000_0000;
+        const ulong ListAddr = 0x7200_0000;
+        var list = _w.Memory.Map(ListAddr, Count * 8);
+        var templateObj = _w.Bytes(Obj, 0x200);
+        for (int i = 0; i < Count; i++)
+        {
+            ulong staffAddr = Base + (ulong)i * 0x200;
+            var obj = _w.Memory.Map(staffAddr, 0x200);
+            templateObj.CopyTo(obj, 0);
+            BitConverter.GetBytes(100_000 + i).CopyTo(obj, 0x10C);
+            obj[0x15] = (byte)(i % 20 + 1); // CoachingPossession or nearby attr varies
+            TestWorld.Set64(list, i * 8, staffAddr + 0x100);
+        }
+        Assert.True(_w.Memory.TryWrite(Root + 0x88, [.. BitConverter.GetBytes(ListAddr), .. BitConverter.GetBytes(ListAddr + (ulong)(Count * 8))]));
+
+        var concurrent = new ConcurrentStaffMemory(_w.Memory);
+        var loaded = new StaffRepository(concurrent, _w.Profile, TestWorld.ModuleBase).LoadAll();
+        Assert.Equal(Count, loaded.Count);
+        for (int i = 0; i < Count; i++)
+            Assert.Equal(100_000 + i, loaded[i].Id);
+        Assert.NotSame(loaded[0].Attributes, loaded[1].Attributes);
+        Assert.NotSame(loaded[0].Personality, loaded[1].Personality);
+    }
+
+    sealed class ConcurrentStaffMemory(IProcessMemory inner) : IProcessMemory, IConcurrentMemoryReads
+    {
+        public bool TryRead(ulong address, Span<byte> buffer) => inner.TryRead(address, buffer);
+        public bool TryWrite(ulong address, ReadOnlySpan<byte> data) => inner.TryWrite(address, data);
     }
 }

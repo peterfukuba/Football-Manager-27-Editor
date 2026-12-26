@@ -323,6 +323,16 @@ public sealed partial class MainWindow : Window
                     status.Text = Loc.F("Freezer stopped: {0}", error);
                 }
             }
+            catch (Exception ex)
+            {
+                FlightRecorder.Current?.Log("error", "freezer tick: " + ex);
+                string message = UserMessage.For(ex);
+                if (message != lastFreezeError)
+                {
+                    lastFreezeError = message;
+                    status.Text = Loc.F("Freezer stopped: {0}", message);
+                }
+            }
             finally { freezerTickRunning = false; }
         };
         RegisterClubs();
@@ -838,58 +848,68 @@ public sealed partial class MainWindow : Window
         clearAttrButton.IsVisible = hasAny;
     }
 
-    void PopulateFilterDropdowns()
+    static (string[] Leagues, string[] Nations, string[] Clubs) ComputeFilterDropdowns(
+        IReadOnlyList<object> sourceRows,
+        Fm27Editor.Core.Offsets.Gender? gender,
+        string allLeaguesLabel,
+        string allNationsLabel,
+        string allClubsLabel)
     {
-        var g = SelectedPlayerGender();
-        var players = rows.OfType<PlayerRecord>()
-            .Where(p => (g is null || p.Gender == g) && (g != Fm27Editor.Core.Offsets.Gender.Men || p.Club?.Gender != Fm27Editor.Core.Offsets.Gender.Women))
-            .ToArray();
-        var leagues = players
-            .Select(p => p.DivisionName)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.InvariantCultureIgnoreCase)
-            .OrderBy(s => s, StringComparer.InvariantCultureIgnoreCase)
-            .Prepend(Loc.S(AllLeaguesLabel))
-            .ToArray();
-        var nations = players
-            .Select(p => p.NationalityName)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.InvariantCultureIgnoreCase)
-            .OrderBy(s => s, StringComparer.InvariantCultureIgnoreCase)
-            .Prepend(Loc.S(AllNationalitiesLabel))
-            .ToArray();
+        var leagues = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var clubs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < sourceRows.Count; i++)
+        {
+            if (sourceRows[i] is not PlayerRecord p) continue;
+            if (gender is not null && p.Gender != gender) continue;
+            if (gender == Fm27Editor.Core.Offsets.Gender.Men && p.Club?.Gender == Fm27Editor.Core.Offsets.Gender.Women) continue;
+            if (!string.IsNullOrWhiteSpace(p.DivisionName)) leagues.Add(p.DivisionName);
+            if (!string.IsNullOrWhiteSpace(p.NationalityName)) nations.Add(p.NationalityName);
+            if (!string.IsNullOrWhiteSpace(p.ClubName)) clubs.Add(p.ClubName);
+        }
+        return (
+            leagues.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Prepend(allLeaguesLabel).ToArray(),
+            nations.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Prepend(allNationsLabel).ToArray(),
+            clubs.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Prepend(allClubsLabel).ToArray());
+    }
 
+    void ApplyFilterDropdowns((string[] Leagues, string[] Nations, string[] Clubs) items)
+    {
         suppressFilterEvents = true;
-        divisionFilter.ItemsSource = leagues;
+        divisionFilter.ItemsSource = items.Leagues;
         divisionFilter.SelectedIndex = 0;
-        nationFilter.ItemsSource = nations;
+        nationFilter.ItemsSource = items.Nations;
         nationFilter.SelectedIndex = 0;
-        RefreshClubDropdown();
+        clubFilter.ItemsSource = items.Clubs;
+        clubFilter.SelectedIndex = 0;
         suppressFilterEvents = false;
     }
+
+    void PopulateFilterDropdowns() =>
+        ApplyFilterDropdowns(ComputeFilterDropdowns(rows, SelectedPlayerGender(),
+            Loc.S(AllLeaguesLabel), Loc.S(AllNationalitiesLabel), Loc.S(AllClubsLabel)));
 
     void RefreshClubDropdown()
     {
         var g = SelectedPlayerGender();
-        var players = rows.OfType<PlayerRecord>()
-            .Where(p => (g is null || p.Gender == g) && (g != Fm27Editor.Core.Offsets.Gender.Men || p.Club?.Gender != Fm27Editor.Core.Offsets.Gender.Women));
         var selectedLeague = divisionFilter.SelectedItem as string;
-        if (!string.IsNullOrEmpty(selectedLeague) && selectedLeague != Loc.S(AllLeaguesLabel))
-            players = players.Where(p => string.Equals(p.DivisionName, selectedLeague, StringComparison.InvariantCultureIgnoreCase));
-
-        var clubs = players
-            .Select(p => p.ClubName)
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.InvariantCultureIgnoreCase)
-            .OrderBy(s => s, StringComparer.InvariantCultureIgnoreCase)
-            .Prepend(Loc.S(AllClubsLabel))
-            .ToArray();
+        bool filterByLeague = !string.IsNullOrEmpty(selectedLeague) && selectedLeague != Loc.S(AllLeaguesLabel);
+        var clubSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (rows[i] is not PlayerRecord p) continue;
+            if (g is not null && p.Gender != g) continue;
+            if (g == Fm27Editor.Core.Offsets.Gender.Men && p.Club?.Gender == Fm27Editor.Core.Offsets.Gender.Women) continue;
+            if (filterByLeague && !string.Equals(p.DivisionName, selectedLeague, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrWhiteSpace(p.ClubName)) clubSet.Add(p.ClubName);
+        }
+        var clubs = clubSet.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).Prepend(Loc.S(AllClubsLabel)).ToArray();
 
         bool wasSuppressed = suppressFilterEvents;
         suppressFilterEvents = true;
         var prevClub = clubFilter.SelectedItem as string;
         clubFilter.ItemsSource = clubs;
-        int idx = prevClub is not null ? Array.FindIndex(clubs, c => string.Equals(c, prevClub, StringComparison.InvariantCultureIgnoreCase)) : 0;
+        int idx = prevClub is not null ? Array.FindIndex(clubs, c => string.Equals(c, prevClub, StringComparison.OrdinalIgnoreCase)) : 0;
         clubFilter.SelectedIndex = idx >= 0 ? idx : 0;
         suppressFilterEvents = wasSuppressed;
     }
@@ -1046,7 +1066,7 @@ public sealed partial class MainWindow : Window
                 : await Task.Run<IReadOnlyList<object>>(() =>
                 {
                     RegenIds.Current = RegenIds.FirstCreatedId(data.Players.Where(p => p.Id is not null).Select(p => p.Id!.Value));
-                    return data.Players.OrderByDescending(p => p.CurrentAbility).Cast<object>().ToArray();
+                    return data.Players.Cast<object>().ToArray();
                 });
             if (current != generation) return;
             rows = loaded;
@@ -1070,7 +1090,11 @@ public sealed partial class MainWindow : Window
                 gameDateBadge.IsVisible = false;
             }
 
-            PopulateFilterDropdowns();
+            var initialGender = SelectedPlayerGender();
+            string allLeagues = Loc.S(AllLeaguesLabel), allNations = Loc.S(AllNationalitiesLabel), allClubs = Loc.S(AllClubsLabel);
+            var dropdowns = await Task.Run(() => ComputeFilterDropdowns(loaded, initialGender, allLeagues, allNations, allClubs));
+            if (current != generation) return;
+            ApplyFilterDropdowns(dropdowns);
             await FilterInternal(reportStatus: true, immediate: true);
             if (data is null)
             {

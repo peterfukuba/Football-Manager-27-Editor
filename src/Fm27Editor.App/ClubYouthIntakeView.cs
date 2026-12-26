@@ -124,6 +124,8 @@ public sealed partial class MainWindow
     {
         var version = clubRenderGeneration;
         var section = selectedClubSection;
+        try
+        {
         IReadOnlyList<YouthCandidate> candidates = [];
         DateOnly? today = null;
         try
@@ -194,6 +196,12 @@ public sealed partial class MainWindow
         clubEditorPanel.Children.Add(detail);
         grid.SelectedItem = candidates[selected];
         detail.Child = BuildYouthIntakeDetail(club, draft, candidates[selected]);
+        }
+        catch (Exception ex)
+        {
+            Fm27Editor.Core.Diagnostics.FlightRecorder.Current?.Log("error", "render youth intake: " + ex);
+            if (version == clubRenderGeneration && clubsActive) status.Text = UserMessage.For(ex);
+        }
     }
 
     Control BuildYouthIntakePresetsCard(

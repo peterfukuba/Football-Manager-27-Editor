@@ -104,12 +104,18 @@ internal sealed class LoadedGameData(GameSession session)
         {
             if (session.Memory is IConcurrentMemoryReads)
             {
+                var playersReady = new TaskCompletionSource<IReadOnlyList<PlayerRecord>>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Task[] loaders =
                 [
                     Task.Run(() =>
                     {
-                        data.Players = report.Read("players", "Reading players…", () => session.Players.LoadAll());
-                        foreach (var player in data.Players) player.GameDate = data.GameDate;
+                        try
+                        {
+                            data.Players = report.Read("players", "Reading players…", () => session.Players.LoadAll());
+                            foreach (var player in data.Players) player.GameDate = data.GameDate;
+                            playersReady.TrySetResult(data.Players);
+                        }
+                        finally { playersReady.TrySetResult([]); }
                         RegenIds.Current = RegenIds.FirstCreatedId(data.Players.Where(p => p.Id is not null).Select(p => p.Id!.Value));
                         metricsTask = Task.Run(() => report.Run("scouting metrics", "Reading scouting metrics…", () => ScoutingMetrics.Warm(data.Players)));
                         data.Clubs = report.Read("clubs", "Reading clubs…", () => session.LoadClubs(data.Players));
@@ -142,7 +148,7 @@ internal sealed class LoadedGameData(GameSession session)
                     Task.Run(() =>
                     {
                         if (session.Profile.Competition is not null)
-                            data.Competitions = report.Read("competitions", "Reading competitions…", () => session.Competitions.LoadAll());
+                            data.Competitions = report.Read("competitions", "Reading competitions…", () => session.Competitions.LoadAll(() => playersReady.Task.GetAwaiter().GetResult()));
                         if (session.Profile.Stadium is not null)
                             data.Stadiums = report.Read("stadiums", "Reading stadiums…", () => session.Stadiums.LoadAll());
                         if (session.Profile.Award is not null)
@@ -175,7 +181,7 @@ internal sealed class LoadedGameData(GameSession session)
                 data.Clubs = report.Read("clubs", "Reading clubs…", () => session.LoadClubs(data.Players));
                 data.Nations = report.Read("nations", "Reading nations…", () => session.Nations.LoadAll());
                 if (session.Profile.Competition is not null)
-                    data.Competitions = report.Read("competitions", "Reading competitions…", () => session.Competitions.LoadAll());
+                    data.Competitions = report.Read("competitions", "Reading competitions…", () => session.Competitions.LoadAll(() => data.Players));
                 if (session.Profile.Staff is not null)
                 {
                     data.Staff = report.Read("staff", "Reading staff…", () => session.Staff.LoadAll());

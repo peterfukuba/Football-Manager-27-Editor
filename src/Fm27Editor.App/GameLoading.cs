@@ -107,8 +107,9 @@ public sealed partial class MainWindow
                 }
                 else
                 {
-                    var academyTask = Task.Run(() => report.Run("academy site", "Reading…", () => academyFound = session.GoldenGenerationHook.FindSite(null)));
-                    var devTask = Task.Run(() => report.Run("development site", "Reading…", () => developmentFound = session.AcceleratedDevelopment.FindSite(null)));
+                    var x64Snapshot = Fm27Editor.Core.CodeGen.X64CodeSnapshot.TryCapturePrimary(session.Memory, session.ModuleBase, (ulong)session.Game.ModuleSize);
+                    var academyTask = Task.Run(() => report.Run("academy site", "Reading…", () => academyFound = session.GoldenGenerationHook.FindSite(null, null, x64Snapshot)));
+                    var devTask = Task.Run(() => report.Run("development site", "Reading…", () => developmentFound = session.AcceleratedDevelopment.FindSite(null, null, x64Snapshot)));
                     Task.WaitAll(academyTask, devTask);
                 }
                 if (key.ProcessId > 0 && academyFound is not null && developmentFound is not null)
@@ -127,7 +128,7 @@ public sealed partial class MainWindow
                             return new LanguageReader(reads.Memory, session.Profile, session.ModuleBase).Catalogue(data.Players);
                         });
                         if (session.Profile.Nation is not null)
-                            report.Run("work permit table", "Reading…", () => new WorkPermitTable(session.Memory, session.Profile, session.ModuleBase).Locate());
+                            report.Run("work permit table", "Reading…", () => new WorkPermitTable(session.Memory, session.Profile, session.ModuleBase).TryLocateFast());
                         if (session.Profile.YouthCandidates is not null)
                             report.Run("youth candidate manager", "Reading…", () => session.YouthCandidates.FindManager());
                         if (session.Profile.Proposals is not null)
@@ -164,7 +165,7 @@ public sealed partial class MainWindow
                 if (session.Profile.YouthCandidates is not null)
                     report.Run("youth candidate manager", "Reading…", () => session.YouthCandidates.FindManager());
                 if (session.Profile.Nation is not null)
-                    report.Run("work permit table", "Reading…", () => new WorkPermitTable(session.Memory, session.Profile, session.ModuleBase).Locate());
+                    report.Run("work permit table", "Reading…", () => new WorkPermitTable(session.Memory, session.Profile, session.ModuleBase).TryLocateFast());
                 LoadSites();
             }
             personNames ??= [];

@@ -26,10 +26,10 @@ Mỗi bản game chính thức đều được kiểm trên game thật, đối 
 
 | Nền tảng | Phiên bản | Bản build hỗ trợ | Ghi chú |
 |---|---|---|---|
-| **Windows 10/11 (x64)** | **Steam** | **`27.1.1+2511875`**, `27.1.0+2505117`, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Đọc/ghi đầy đủ, hỗ trợ cầu thủ kiêm nhân sự, hook x64 (chưa tạo profile `27.2.0`) |
-| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.2.0+2531741`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2494687`, `27.0.0+2493426` | Tính năng tương đương Steam, hỗ trợ cầu thủ kiêm nhân sự |
-| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.1.1+2511875`**, `27.1.0+2505117`, `27.0.1+2503222` | NativeAOT `.dmg`, hook ARM64, đã qua crash-gate Continue + Load Game (chưa tạo profile `27.2.0`) |
-| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.1.0+2505719`**, `27.0.1+2503222`, `27.0.0+2492889` *(thử nghiệm)* | NativeAOT `.dmg`, `27.1.0`/`27.0.1` đã qua crash-gate Continue + Load Game (Touch không có danh sách trọng tài; chưa tạo profile `27.2.0`) |
+| **Windows 10/11 (x64)** | **Steam** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2503222`, `27.0.1+2494687`, `27.0.0+2493426`, `27.0.0+2486695` | Đọc/ghi đầy đủ, hỗ trợ cầu thủ kiêm nhân sự, hook x64 |
+| **Windows 10/11 (x64)** | **Xbox / Game Pass** | **`27.2.1+2536568`**, `27.2.0+2531741`, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2494687`, `27.0.0+2493426` | Tính năng tương đương Steam, hỗ trợ cầu thủ kiêm nhân sự |
+| **macOS 13+ (Apple silicon)** | **FM27 Steam** | **`27.2.1+2536568`**, `27.1.1+2511875`, `27.1.0+2505117`, `27.0.1+2503222` | NativeAOT `.dmg`, hook ARM64, đã qua crash-gate Continue + Load Game |
+| **macOS 13+ (Apple silicon)** | **FM27 Touch** | **`27.2.1+2536568`**, `27.1.0+2505719`, `27.0.1+2503222`, `27.0.0+2492889` *(thử nghiệm)* | NativeAOT `.dmg`, `27.2.1`/`27.1.0`/`27.0.1` đã qua crash-gate Continue + Load Game (Touch không có danh sách trọng tài) |
 
 Bản build mới hơn cần profile offset riêng; xem [Khi game có patch](#khi-game-có-patch).
 

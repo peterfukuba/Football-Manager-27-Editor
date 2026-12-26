@@ -73,7 +73,8 @@ internal static class ToolGrid
         return tb;
     }
 
-    public const double ToolsWidth = 166.0;
+    // Whole device pixels at 100%, 125%, 150% and 175% scaling.
+    public const double ToolsWidth = 160.0;
 
     /// <summary>Standard side-panel action button with crisp height, no text wrap, ellipsis, and tooltip.</summary>
     public static Button ToolButton(string text, Action onClick, string? tooltip = null, bool enabled = true)
@@ -200,6 +201,39 @@ internal static class ToolGrid
             };
             ToolTip.SetTip(tb, value);
             return tb;
+        }),
+    };
+
+    /// <summary>A star-weighted column whose text opens the entity it names.</summary>
+    public static DataGridTemplateColumn Link<T>(string title, Func<T, string> text, Action<T> open, double weight, double minWidth, string tooltip) => new()
+    {
+        Header = Header(title, tooltip, HorizontalAlignment.Left),
+        Width = new DataGridLength(weight, DataGridLengthUnitType.Star),
+        MinWidth = minWidth,
+        CellTemplate = new FuncDataTemplate<T>((row, _) =>
+        {
+            string value = text(row);
+            var link = UiKit.MetaLinkButton(new TextBlock { Text = value, TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap });
+            link.Margin = new Thickness(4, 0);
+            link.FontSize = 13;
+            link.HorizontalAlignment = HorizontalAlignment.Left;
+            ToolTip.SetTip(link, value);
+            link.Click += (_, _) => open(row);
+            return link;
+        }),
+    };
+
+    /// <summary>A last column with one button per row, named by the row.</summary>
+    public static DataGridTemplateColumn RowButton<T>(Func<T, string> text, Action<T> run, double width, Func<T, bool> enabled) => new()
+    {
+        Width = new DataGridLength(width),
+        CanUserSort = false,
+        CellTemplate = new FuncDataTemplate<T>((row, _) =>
+        {
+            var button = ToolButton(text(row), () => run(row), enabled: enabled(row));
+            button.Height = button.MinHeight = 22;
+            button.Margin = new Thickness(4, 0);
+            return button;
         }),
     };
 

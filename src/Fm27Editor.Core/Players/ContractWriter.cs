@@ -334,6 +334,8 @@ public sealed class ContractWriter(IProcessMemory memory, OffsetProfile profile,
     }
 
     /// <summary>Clause types that can only appear once in a contract (the game keys option clauses by type).</summary>
+    public static bool IsUniqueTermType(short type) => TypeIsUnique(type);
+
     static bool TypeIsUnique(short type) => type is not 13;
 
     (ulong vector, ulong begin, ulong end, ulong cap) TermVector(ContractDetails s)

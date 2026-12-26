@@ -46,6 +46,8 @@ public sealed class PlayerRecord
     public long? TreatedAsNonEuInItaly { get; init; }
     public ulong? PreferredMoveBits { get; init; }
 
+    public ulong? AgentAddress { get; init; }
+
     /// <summary>
     /// Address of the agreed-but-not-completed contract (player+0x328 on 27.0.0+2486695), or 0.
     /// The completed contract is a different pointer, so the two are never mixed up.
