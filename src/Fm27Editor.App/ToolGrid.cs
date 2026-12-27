@@ -136,6 +136,29 @@ internal static class ToolGrid
         toolsCard.Width = ToolsWidth;
         toolsCard.VerticalAlignment = VerticalAlignment.Top;
         toolsCard.Margin = new Thickness(8, 0, 0, 0);
+        // Round gutters up to a whole device pixel. At 125%, 6 DIPs would otherwise
+        // alternate between 7 and 8 pixels across three equally sized star columns.
+        if (content is Grid { ColumnSpacing: > 0 } columns)
+        {
+            double spacing = columns.ColumnSpacing;
+            TopLevel? top = null;
+            void Align(object? sender, EventArgs args)
+            {
+                double scale = top?.RenderScaling ?? 1;
+                columns.ColumnSpacing = Math.Ceiling(spacing * scale) / scale;
+            }
+            columns.AttachedToVisualTree += (_, _) =>
+            {
+                top = TopLevel.GetTopLevel(columns);
+                if (top is not null) top.ScalingChanged += Align;
+                Align(null, EventArgs.Empty);
+            };
+            columns.DetachedFromVisualTree += (_, _) =>
+            {
+                if (top is not null) top.ScalingChanged -= Align;
+                top = null;
+            };
+        }
         Grid.SetColumn(toolsCard, 1);
         layout.Children.Add(toolsCard);
         return layout;
