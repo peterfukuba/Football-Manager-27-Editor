@@ -99,6 +99,7 @@ public sealed class ChangeGroup(long id, DateTimeOffset time, string kind, strin
     public string Title { get; } = title;
     internal Func<ulong, int, ChangeLabel?>? Labeler { get; } = labeler;
     public List<ChangeEntry> Entries { get; } = [];
+    internal bool Separate { get; init; }
     public bool FullyUndone => Entries.Count > 0 && Entries.All(e => e.Undone);
 }
 
@@ -141,6 +142,18 @@ public sealed class ChangeJournal
         return new Scope(this);
     }
 
+    /// <summary>An explicit Apply must have its own undo target. Never infer it from the last history item.</summary>
+    public IDisposable BeginBatch(string kind, string entity, string title, out ChangeGroup batch)
+    {
+        lock (_gate)
+        {
+            if (_open is not null) throw new InvalidOperationException("Another edit is already in progress");
+            _open = batch = new ChangeGroup(_nextId++, DateTimeOffset.Now, kind, entity, title, null) { Separate = true };
+            _depth++;
+        }
+        return new Scope(this);
+    }
+
     sealed class Scope(ChangeJournal journal) : IDisposable
     {
         bool _done;
@@ -165,7 +178,8 @@ public sealed class ChangeJournal
                     unnamed[i].Label = new ChangeLabel(unnamed.Count == 1 ? group.Title : $"{group.Title} ({i + 1})");
             }
             foreach (var entry in group.Entries.Where(e => e.Label is null && e.Caller is not null)) entry.Label = new ChangeLabel(entry.Caller!);
-            if (_groups.Count > 0 && _groups[^1] is { } last && last.Kind == group.Kind && last.Entity == group.Entity && last.Title == group.Title
+            // Each explicit bulk Apply is an independent Undo target, even for the same scope.
+            if (!group.Separate && _groups.Count > 0 && _groups[^1] is { Separate: false } last && last.Kind == group.Kind && last.Entity == group.Entity && last.Title == group.Title
                 && group.Time - last.Time <= MergeWindow && !last.Entries.Any(e => e.Undone))
             {
                 foreach (var entry in group.Entries) Merge(last, entry);
@@ -237,10 +251,12 @@ public sealed class ChangeJournal
     }
 
     /// <summary>Puts a whole group back, newest write first; returns how many entries were restored and why others were not.</summary>
-    public (int Restored, List<string> Errors) Undo(ChangeGroup group, IProcessMemory memory)
+    public (int Restored, List<string> Errors) Undo(ChangeGroup group, IProcessMemory memory, CancellationToken ct = default)
     {
         lock (_gate)
         {
+            ct.ThrowIfCancellationRequested();
+            if (!_groups.Contains(group)) return (0, ["This edit is no longer in the session history"]);
             var entries = group.Entries.AsEnumerable().Reverse().Where(e => !e.Undone).ToArray();
             if (entries.Length == 0) return (0, []);
             _suppress++;
@@ -250,11 +266,13 @@ public sealed class ChangeJournal
                 {
                     foreach (var entry in entries)
                     {
+                        ct.ThrowIfCancellationRequested();
                         entry.Label?.ValidateUndo?.Invoke(staged);
                         if (!staged.Read(entry.Address, entry.After.Length).AsSpan().SequenceEqual(entry.After))
                             throw new Players.StaleObjectException("The value changed since this edit");
                         if (!staged.TryWrite(entry.Address, entry.Before)) throw new MemoryAccessException("Could not undo the edit");
                     }
+                    ct.ThrowIfCancellationRequested();
                 });
                 foreach (var entry in entries)
                 {
@@ -262,6 +280,7 @@ public sealed class ChangeJournal
                     entry.Undone = true;
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { return (0, [ex.Message]); }
             finally { _suppress--; }
             Changed?.Invoke();

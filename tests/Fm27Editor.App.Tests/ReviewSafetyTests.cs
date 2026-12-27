@@ -58,9 +58,72 @@ public class ReviewSafetyTests
     }
 
     [Fact]
+    public void A_finished_mass_edit_keeps_the_review_open_for_undo()
+    {
+        AvaloniaTestThread.Run(() =>
+        {
+            var plan = new MassPlan("Nation", 1, [MassRow.Change("England", "Youth Rating", 100, 90, () => 1)]);
+            int restored = 0;
+            var window = new MassEditReviewWindow([plan], (_, _, _) =>
+                Task.FromResult(new MassApplyResult(1, _ => Task.FromResult(++restored))));
+            window.Show();
+            try
+            {
+                var apply = window.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, Loc.S("Apply all")));
+                apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(window.IsVisible);
+                var undo = window.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, Loc.S("Undo")) && b.IsVisible);
+                undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                undo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Equal(1, restored);
+                Assert.False(undo.IsVisible);
+                Assert.False(apply.IsEnabled);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public void Cancelled_mass_edit_can_undo_just_the_completed_rows()
+    {
+        AvaloniaTestThread.Run(() =>
+        {
+            int rating = 100;
+            var plan = new MassPlan("Nation", 2, [
+                MassRow.Change("England", "Youth Rating", 100, 90, () => { rating = 90; return 1; }),
+                MassRow.Change("Spain", "Youth Rating", 120, 110, () => throw new InvalidOperationException()),
+            ]);
+            MassEditReviewWindow? window = null;
+            void Click(string name) => window!.GetLogicalDescendants().OfType<Button>().Single(b => Equals(b.Content, Loc.S(name)))
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window = new MassEditReviewWindow([plan], (chosen, _, token) =>
+            {
+                var row = chosen.Single().Rows[0];
+                int written = row.Apply!();
+                row.Include = false;
+                Click("Cancel");
+                Assert.True(token.IsCancellationRequested);
+                return Task.FromResult(new MassApplyResult(written, _ => { rating = 100; return Task.FromResult(1); }));
+            });
+            window.Show();
+            try
+            {
+                Click("Apply all");
+                Assert.Equal(90, rating);
+                Assert.Equal(1, plan.Selected);
+                Assert.Contains(window.GetLogicalDescendants().OfType<TextBlock>(), b => b.Text ==
+                    Loc.F("Stopped. {0:N0} value(s) written, {1:N0} row(s) remaining. Continue in FM to see updates.", 1, 1));
+                Click("Undo");
+                Assert.Equal(100, rating);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public void Changing_selection_cannot_start_a_second_mass_edit_while_writing()
     {
-        var completion = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion = new TaskCompletionSource<MassApplyResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         MassEditReviewWindow? window = null;
         int calls = 0;
         AvaloniaTestThread.Run(() =>
@@ -78,7 +141,7 @@ public class ReviewSafetyTests
             apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); // Reentry guard must also protect programmatic events.
             Assert.Equal(1, calls);
         });
-        completion.SetResult(1);
-        AvaloniaTestThread.Run(() => { });
+        completion.SetResult(new(1));
+        AvaloniaTestThread.Run(() => window!.Close());
     }
 }

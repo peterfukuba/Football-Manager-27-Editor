@@ -24,23 +24,28 @@ internal sealed class MassEditReviewWindow : Window
         public required CheckBox Confirm;
         public required Button Apply;
         public bool Visited;
+        public bool Finished;
+        public required DataGrid Grid;
     }
 
     readonly List<Page> pages = [];
+    readonly Stack<(Func<CancellationToken, Task<int>> Restore, IReadOnlyList<Page> Pages)> undoSteps = new();
+    bool hasOutcome;
+    readonly Button undo = new() { Content = Loc.S("Undo"), MinWidth = 74, IsVisible = false };
     // The app's own tab look (text buttons with the 2px accent underline, as Mass Edit's Player / Coach / Club / Nation),
     // never the system TabControl.
     readonly StackPanel tabBar = new() { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(12, 8, 12, 0) };
     readonly ContentControl tabBody = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     Page? selected;
     readonly Button applyAll = new() { Content = Loc.S("Apply all"), Classes = { "accent" }, MinWidth = 100 };
-    readonly TextBlock status = new() { Foreground = UiKit.TextMuted, VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5 };
-    readonly Func<IReadOnlyList<MassPlan>, IProgress<(int Done, int Total)>?, CancellationToken, Task<int>> write;
+    readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Foreground = UiKit.TextMuted, VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5 };
+    readonly Func<IReadOnlyList<MassPlan>, IProgress<(int Done, int Total)>?, CancellationToken, Task<MassApplyResult>> write;
     readonly ProgressBar progressBar = new() { Width = 160, Height = 6, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
     readonly Button cancelApply = new() { Content = Loc.S("Cancel"), MinWidth = 70, IsVisible = false };
     CancellationTokenSource? applyCts;
 
     /// <param name="write">Applies the given plans in one history group, reloads their screens and returns how many values it wrote.</param>
-    public MassEditReviewWindow(IReadOnlyList<MassPlan> plans, Func<IReadOnlyList<MassPlan>, IProgress<(int Done, int Total)>?, CancellationToken, Task<int>> write)
+    public MassEditReviewWindow(IReadOnlyList<MassPlan> plans, Func<IReadOnlyList<MassPlan>, IProgress<(int Done, int Total)>?, CancellationToken, Task<MassApplyResult>> write)
     {
         this.write = write;
         Title = Loc.S("Review mass edit");
@@ -50,11 +55,12 @@ internal sealed class MassEditReviewWindow : Window
         foreach (var plan in plans) pages.Add(BuildPage(plan));
         foreach (var page in pages) tabBar.Children.Add(page.Tab);
         Select(pages.FirstOrDefault());
-        applyAll.Click += async (_, _) => await ApplyAsync(pages.ToList());
+        applyAll.Click += async (_, _) => await ApplyAsync(pages.Where(p => !p.Finished && p.Plan.Selected > 0).ToList());
+        undo.Click += async (_, _) => await UndoAsync();
         var close = new Button { Content = Loc.S("Close"), MinWidth = 80 };
         close.Click += (_, _) => Close();
         cancelApply.Click += (_, _) => applyCts?.Cancel();
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { progressBar, cancelApply, close, applyAll } };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { progressBar, cancelApply, undo, close, applyAll } };
         DockPanel.SetDock(buttons, Dock.Right);
         var bottom = new DockPanel { Margin = new Thickness(12, 6, 12, 10), Children = { buttons, status } };
         var root = new DockPanel { Background = UiKit.WindowBg };
@@ -87,7 +93,7 @@ internal sealed class MassEditReviewWindow : Window
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(12, 6), Children = { discard, apply } };
         DockPanel.SetDock(top, Dock.Top); DockPanel.SetDock(actions, Dock.Bottom);
         var body = new DockPanel { Children = { top, actions, grid } };
-        var page = new Page { Plan = plan, Summary = summary, Confirm = confirm, Apply = apply, Body = body, Tab = new Button
+        var page = new Page { Grid = grid, Plan = plan, Summary = summary, Confirm = confirm, Apply = apply, Body = body, Tab = new Button
         {
             Content = $"{Loc.S(plan.Scope)} ({plan.Rows.Count:N0})", FontSize = 13, Padding = new Thickness(11, 3), MinHeight = 25, Height = 25,
             CornerRadius = new CornerRadius(3), Background = Brushes.Transparent, BorderThickness = new Thickness(0, 0, 0, 2),
@@ -122,21 +128,29 @@ internal sealed class MassEditReviewWindow : Window
 
     void Visit() { if (Current is { } page) page.Visited = true; }
 
-    bool Ready(Page page) => applyCts is null && page.Visited && (!page.Confirm.IsVisible || page.Confirm.IsChecked == true) && page.Plan.Selected > 0;
+    bool Ready(Page page) => applyCts is null && !page.Finished && page.Visited && (!page.Confirm.IsVisible || page.Confirm.IsChecked == true) && page.Plan.Selected > 0;
 
     void Refresh()
     {
         foreach (var page in pages)
         {
             page.Body.IsEnabled = applyCts is null;
+            page.Grid.IsReadOnly = page.Finished;
+            page.Confirm.IsEnabled = !page.Finished;
             page.Tab.IsEnabled = applyCts is null;
-            page.Summary.Text = page.Plan.Summary(ScopeNoun(page.Plan.Scope));
+            if (!page.Finished) page.Summary.Text = page.Plan.Summary(ScopeNoun(page.Plan.Scope));
             page.Apply.IsEnabled = Ready(page);
         }
-        applyAll.IsEnabled = pages.Count > 0 && pages.All(Ready);
+        var remaining = pages.Where(p => !p.Finished).ToList();
+        applyAll.IsEnabled = remaining.Count > 0 && remaining.All(Ready);
+        undo.IsVisible = undoSteps.Count != 0;
+        undo.IsEnabled = applyCts is null && undo.IsVisible;
         var waiting = pages.Count(p => !p.Visited);
-        if (pages.Count == 0) Close();
-        else if (waiting > 0) status.Text = Loc.F("{0} table(s) not opened yet", waiting);
+        if (pages.Count == 0 && !undo.IsVisible) Close();
+        else if (!hasOutcome && applyCts is null)
+            status.Text = waiting > 0 ? Loc.F("{0} table(s) not opened yet", waiting) : "";
+        ToolTip.SetTip(undo, undoSteps.TryPeek(out var step)
+            ? string.Join(", ", step.Pages.Select(p => Loc.S(p.Plan.Scope))) : null);
     }
 
     void Remove(Page page)
@@ -148,33 +162,72 @@ internal sealed class MassEditReviewWindow : Window
         Refresh();
     }
 
+    async Task UndoAsync()
+    {
+        if (applyCts is not null || !undoSteps.TryPeek(out var step)) return;
+        using var cts = new CancellationTokenSource();
+        applyCts = cts;
+        progressBar.IsIndeterminate = true;
+        progressBar.IsVisible = cancelApply.IsVisible = true;
+        status.Text = Loc.S("Undoing mass edit…");
+        Refresh();
+        try
+        {
+            int restored = await step.Restore(cts.Token);
+            undoSteps.Pop();
+            foreach (var page in step.Pages) page.Summary.Text = Loc.S("Undone");
+            status.Text = Loc.F("Restored {0:N0} value(s). Continue in FM to see updates.", restored);
+        }
+        catch (OperationCanceledException) { status.Text = Loc.S("Undo cancelled."); }
+        catch (Exception ex) { status.Text = UserMessage.For(ex); }
+        finally
+        {
+            progressBar.IsIndeterminate = progressBar.IsVisible = cancelApply.IsVisible = false;
+            applyCts = null;
+            Refresh();
+        }
+    }
+
     async Task ApplyAsync(IReadOnlyList<Page> chosen)
     {
         if (applyCts is not null || chosen.Count == 0 || chosen.Any(p => !Ready(p))) return;
         using var cts = new CancellationTokenSource();
         applyCts = cts;
+        hasOutcome = true;
+        status.Text = "";
         Refresh();
         progressBar.Value = 0;
         progressBar.IsVisible = true;
         cancelApply.IsVisible = true;
         var progress = new Progress<(int Done, int Total)>(p =>
         {
+            if (applyCts != cts) return;
             progressBar.Maximum = Math.Max(1, p.Total);
             progressBar.Value = p.Done;
             status.Text = $"{p.Done:N0} / {p.Total:N0}";
         });
         try
         {
-            int written = await write(chosen.Select(p => p.Plan).ToList(), progress, cts.Token);
-            status.Text = cts.IsCancellationRequested
-                ? Loc.F("Cancelled: {0:N0} value(s) written. Continue in FM to see updates.", written)
-                : Loc.F("{0:N0} value(s) written. Continue in FM to see updates.", written);
-            foreach (var page in chosen) { pages.Remove(page); tabBar.Children.Remove(page.Tab); }
-            if (selected is null || !pages.Contains(selected)) Select(pages.FirstOrDefault());
-            // Done when nothing applicable is left (tables holding only refused lines do not keep the window open).
-            if (!cts.IsCancellationRequested && pages.All(p => p.Plan.Selected == 0)) { applyCts = null; Close(); return; }
-            Visit();
-            Refresh();
+            var result = await write(chosen.Select(p => p.Plan).ToList(), progress, cts.Token);
+            if (result.Undo is not null) undoSteps.Push((result.Undo, chosen));
+            else if (!cts.IsCancellationRequested && result.Error is null && undoSteps.Count == 0)
+            {
+                applyCts = null;
+                Close();
+                return;
+            }
+            int remaining = chosen.Sum(p => p.Plan.Selected);
+            foreach (var page in chosen)
+            {
+                page.Finished = true;
+                page.Summary.Text = Loc.F("{0:N0} row(s) not applied", page.Plan.Selected);
+                page.Grid.ItemsSource = null;
+                page.Grid.ItemsSource = page.Plan.Rows;
+            }
+            status.Text = result.Error is not null || cts.IsCancellationRequested
+                ? Loc.F("Stopped. {0:N0} value(s) written, {1:N0} row(s) remaining. Continue in FM to see updates.", result.Written, remaining)
+                : Loc.F("{0:N0} value(s) written. Continue in FM to see updates.", result.Written);
+            if (result.Error is not null) status.Text = result.Error + " " + status.Text;
         }
         catch (Exception ex)
         {

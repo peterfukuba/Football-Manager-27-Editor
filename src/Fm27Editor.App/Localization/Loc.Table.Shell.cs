@@ -442,6 +442,11 @@ public static partial class Loc
         m["Stopping after the current check…"] = "Đang dừng sau bước kiểm tra hiện tại…";
         m["The profile changed. Reconnect before verifying."] = "Hồ sơ đã thay đổi. Hãy kết nối lại trước khi kiểm tra.";
         m["Verification passed and writes were unlocked for this build."] = "Đã kiểm định và mở quyền ghi cho phiên bản này.";
+        m["Undoing mass edit…"] = "Đang hoàn tác sửa hàng loạt…";
+        m["Undo cancelled."] = "Đã hủy hoàn tác.";
+        m["Restored {0:N0} value(s). Continue in FM to see updates."] = "Đã khôi phục {0:N0} giá trị. Bấm Continue trong FM để xem cập nhật.";
+        m["{0:N0} row(s) not applied"] = "Còn {0:N0} dòng chưa áp dụng";
+        m["Stopped. {0:N0} value(s) written, {1:N0} row(s) remaining. Continue in FM to see updates."] = "Đã dừng. Đã ghi {0:N0} giá trị, còn {1:N0} dòng. Bấm Continue trong FM để xem cập nhật.";
         m["Apply {0} to {1} and change {2:N0} of {3:N0} upcoming matches?"] = "Áp dụng {0} cho {1} và thay đổi {2:N0} trong {3:N0} trận sắp tới?";
         m["Keep {1} unchanged and apply {0} to {2:N0} of {3:N0} upcoming matches?"] = "Giữ nguyên {1} và áp dụng {0} cho {2:N0} trong {3:N0} trận sắp tới?";
         m["Verification Gate"] = "Cổng kiểm định";

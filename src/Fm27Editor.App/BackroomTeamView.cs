@@ -86,7 +86,7 @@ public sealed partial class MainWindow
     {
         return new MassEditReviewWindow([plan], WriteAsync) { Title = Loc.S(title) }.ShowDialog(this);
 
-        async Task<int> WriteAsync(IReadOnlyList<MassPlan> plans, IProgress<(int Done, int Total)>? progress, CancellationToken ct)
+        async Task<MassApplyResult> WriteAsync(IReadOnlyList<MassPlan> plans, IProgress<(int Done, int Total)>? progress, CancellationToken ct)
         {
             if (!currentSave()) throw new SaveChangedException();
             var selected = plans.SelectMany(page => page.Rows).Where(row => row.Include && row.CanApply).ToArray();
@@ -113,7 +113,7 @@ public sealed partial class MainWindow
                     status.Text = Loc.F("{0:N0} value(s) written. Continue in FM to see updates.", count);
                 }
             }
-            return count;
+            return new(count);
         }
     }
 }

@@ -17,6 +17,20 @@ public class ChangeJournalTests
 
     public ChangeJournalTests() => _m.Map(At, 0x100);
 
+    [Fact]
+    public void Consecutive_mass_edits_of_the_same_scope_undo_separately()
+    {
+        using (_j.BeginBatch("Mass edit", "Player", "Mass edit: Player", out _)) Write(At, 12);
+        ChangeGroup batch;
+        using (_j.BeginBatch("Mass edit", "Player", "Mass edit: Player", out batch)) Write(At, 17);
+        Assert.Equal(2, _j.Groups.Count);
+        Assert.Same(batch, _j.Groups[1]);
+        Assert.Throws<OperationCanceledException>(() => _j.Undo(batch, _m, new CancellationToken(true)));
+        Assert.Equal(17, _m.Read(At, 1)[0]);
+        Assert.Equal(1, _j.Undo(batch, _m).Restored);
+        Assert.Equal(12, _m.Read(At, 1)[0]);
+    }
+
     void Write(ulong address, params byte[] value)
     {
         var before = _m.Read(address, value.Length);
