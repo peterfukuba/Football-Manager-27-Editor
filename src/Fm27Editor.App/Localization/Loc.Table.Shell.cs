@@ -430,6 +430,8 @@ public static partial class Loc
         m["Discovery cancelled."] = "Đã hủy quét bản mới.";
         m["Runs read checks, write round-trips (restoring original values), and negative self-tests. Use a throwaway save before unlocking writes."] =
             "Chạy kiểm tra đọc, thử ghi khứ hồi (tự hoàn trả giá trị cũ), và kiểm tra tự loại lỗi. Hãy dùng file save nháp trước khi mở khóa ghi.";
+        m["Apply {0} to {1} and change {2:N0} of {3:N0} upcoming matches?"] = "Áp dụng {0} cho {1} và thay đổi {2:N0} trong {3:N0} trận sắp tới?";
+        m["Keep {1} unchanged and apply {0} to {2:N0} of {3:N0} upcoming matches?"] = "Giữ nguyên {1} và áp dụng {0} cho {2:N0} trong {3:N0} trận sắp tới?";
         m["Verification Gate"] = "Cổng kiểm định";
         m["Running verification checks…"] = "Đang chạy các bước kiểm định…";
         m["Verification cancelled."] = "Đã hủy kiểm định.";

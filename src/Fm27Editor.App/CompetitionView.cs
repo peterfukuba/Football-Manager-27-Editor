@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data;
@@ -402,61 +402,86 @@ internal sealed class CompetitionScreen(IScreenHost host)
         if (medalMinGames is not null) medalMinGames.TextChanged += (_, _) => Restage();
         if (medalCount is not null) medalCount.TextChanged += (_, _) => Restage();
         Button? applyUpcomingSubsBtn = null;
+        CancellationTokenSource? matchScan = null;
         if (session.CompetitionFixtureSubstitutions.IsSupported)
         {
             applyUpcomingSubsBtn = new Button
             {
                 Content = Loc.S("Apply to upcoming matches"),
-                IsEnabled = currentSubs != CompetitionWriter.SubstitutionRulesNone,
+                IsEnabled = session.CanWrite && currentSubs != CompetitionWriter.SubstitutionRulesNone,
             };
             applyUpcomingSubsBtn.Click += async (_, _) =>
             {
+                if (matchScan is not null) { matchScan.Cancel(); return; }
                 if (subs.SelectedItem is not SubstitutionOption selectedOpt || selectedOpt.Value == CompetitionWriter.SubstitutionRulesNone)
                 {
                     Host.SetStatus(Loc.S("Choose a concrete substitution rule (not Do Not Override) first."));
                     return;
                 }
-                applyUpcomingSubsBtn.IsEnabled = false;
+                var edits = Host.Backend.Edits;
+                bool Current() => session.CanWrite && !Host.IsLoading && !Host.Backend.SaveChanged &&
+                    Host.Backend.State.Status == ConnectionStatus.Connected && ReferenceEquals(session, Host.Backend.Session)
+                    && ReferenceEquals(Selected, c) && subs.SelectedItem is SubstitutionOption opt && opt.Value == selectedOpt.Value;
+                if (!Current()) return;
+                using var cts = new CancellationTokenSource();
+                matchScan = cts;
+                applyUpcomingSubsBtn.Content = Loc.S("Cancel");
+                subs.IsEnabled = false;
                 Host.SetStatus(Loc.S("Scanning upcoming matches…"));
                 try
                 {
-                    var upcoming = await Task.Run(() => session.CompetitionFixtureSubstitutions.ReadUpcoming(c));
+                    var upcoming = await Task.Run(() => session.CompetitionFixtureSubstitutions.ReadUpcoming(c, cts.Token), cts.Token);
+                    cts.Token.ThrowIfCancellationRequested();
+                    if (!Current()) throw new SaveChangedException();
                     if (upcoming.Count == 0)
                     {
                         Host.SetStatus(Loc.S("No upcoming scheduled matches found for this competition."));
                         return;
                     }
-                    bool compUpdated = false;
-                    int updated = 0;
-                    Host.Backend.Edits.Execute(HistoryKind, c.DisplayName, "Scheduled match substitution rules", () =>
+                    bool compUpdated = c.SubstitutionRules != selectedOpt.Value;
+                    int matches = upcoming.Count(f => f.CurrentRules != selectedOpt.Value);
+                    if (!compUpdated && matches == 0)
                     {
-                        if (c.SubstitutionRules != selectedOpt.Value)
-                        {
-                            session.CompetitionWriter.SetSubstitutionRules(c, selectedOpt.Value);
-                            compUpdated = true;
-                        }
-                        updated = session.CompetitionFixtureSubstitutions.Apply(c, upcoming, selectedOpt.Value);
-                    });
+                        Host.SetStatus(Loc.F("All {0} upcoming match record(s) already use this substitution rule.", upcoming.Count));
+                        return;
+                    }
+                    string question = Loc.F(compUpdated
+                        ? "Apply {0} to {1} and change {2:N0} of {3:N0} upcoming matches?"
+                        : "Keep {1} unchanged and apply {0} to {2:N0} of {3:N0} upcoming matches?",
+                        selectedOpt.Label, c.DisplayName, matches, upcoming.Count);
+                    if (!await UiKit.ConfirmAsync(Host.Window, question)) { Host.SetStatus(Loc.S("Cancelled")); return; }
+                    if (!Current()) throw new SaveChangedException();
+                    int updated = 0;
+                    Host.SetStatus(Loc.S("Applying changes…"));
+                    await Task.Run(() => edits.Execute(HistoryKind, c.DisplayName, "Scheduled match substitution rules", () =>
+                    {
+                        cts.Token.ThrowIfCancellationRequested();
+                        session.LoadState.EnsureWritable();
+                        updated = session.CompetitionFixtureSubstitutions.Apply(c, upcoming, selectedOpt.Value, true, cts.Token);
+                    }), cts.Token);
+                    if (!Current()) return;
                     if (compUpdated)
                     {
                         state.Draft = state.Draft with { SubstitutionRules = null };
                         ReloadAndRender(c);
                     }
-                    Host.SetStatus(updated == 0 && !compUpdated
-                        ? Loc.F("All {0} upcoming match record(s) already use this substitution rule.", upcoming.Count)
-                        : Loc.F("Updated {0} upcoming match record(s). Continue in FM to see updates.", updated));
+                    Host.SetStatus(Loc.F("Updated {0} upcoming match record(s). Continue in FM to see updates.", updated));
                 }
+                catch (OperationCanceledException) { Host.SetStatus(Loc.S("Cancelled")); }
                 catch (Exception ex) { Host.SetStatus(UserMessage.For(ex)); }
                 finally
                 {
-                    applyUpcomingSubsBtn.IsEnabled = subs.SelectedItem is SubstitutionOption opt && opt.Value != CompetitionWriter.SubstitutionRulesNone;
+                    matchScan = null;
+                    subs.IsEnabled = true;
+                    applyUpcomingSubsBtn.Content = Loc.S("Apply to upcoming matches");
+                    applyUpcomingSubsBtn.IsEnabled = session.CanWrite && subs.SelectedItem is SubstitutionOption opt && opt.Value != CompetitionWriter.SubstitutionRulesNone;
                 }
             };
         }
         subs.SelectionChanged += (_, _) =>
         {
             if (applyUpcomingSubsBtn is not null)
-                applyUpcomingSubsBtn.IsEnabled = subs.SelectedItem is SubstitutionOption opt && opt.Value != CompetitionWriter.SubstitutionRulesNone;
+                applyUpcomingSubsBtn.IsEnabled = session.CanWrite && subs.SelectedItem is SubstitutionOption opt && opt.Value != CompetitionWriter.SubstitutionRulesNone;
             Restage();
         };
         foreach (var (_, current, swatch, box) in colourFields)

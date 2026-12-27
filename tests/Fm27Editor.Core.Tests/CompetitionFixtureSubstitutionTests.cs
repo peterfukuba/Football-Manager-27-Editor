@@ -59,6 +59,24 @@ public sealed class CompetitionFixtureSubstitutionTests
         Assert.Throws<StaleObjectException>(() => access2.Apply(world2.TargetComp, upcoming2, 0x12));
     }
 
+    [Fact]
+    public void A_rescheduled_or_reassigned_second_match_invalidates_the_whole_preview()
+    {
+        foreach (bool moved in new[] { false, true })
+        {
+            var world = new FixtureWorld();
+            var access = new CompetitionFixtureSubstitutionAccess(world.Memory, world.Profile, FixtureWorld.Module);
+            var preview = access.ReadUpcoming(world.TargetComp);
+            var layout = world.Profile.Competition!.Fixtures!;
+            if (moved)
+                world.Memory.Inner.TryWrite(preview[1].NameAddress + (ulong)layout.Competition, BitConverter.GetBytes(0UL));
+            else
+                world.Memory.Inner.TryWrite(world.FutureFixture + (ulong)layout.Date, BitConverter.GetBytes((ushort)1));
+            Assert.Throws<StaleObjectException>(() => access.Apply(world.TargetComp, preview, 0x49));
+            Assert.Equal(0x3D, world.Memory.Read(world.MatchdayFixture + (ulong)layout.SubstitutionRules!.Value, 1)[0]);
+        }
+    }
+
     sealed class FixtureWorld
     {
         public const ulong Module = 0x1000_0000_0000;

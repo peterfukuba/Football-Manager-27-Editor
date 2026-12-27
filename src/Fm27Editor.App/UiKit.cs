@@ -13,6 +13,29 @@ namespace Fm27Editor.App;
 /// </summary>
 static class UiKit
 {
+    public static async Task<bool> ConfirmAsync(Window owner, string question)
+    {
+        var dialog = new Window
+        {
+            Title = Loc.S("Confirm"), Width = 360, SizeToContent = SizeToContent.Height, CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+        };
+        var yes = new Button { Content = Loc.S("Yes"), MinWidth = 72, Classes = { "accent" } };
+        var no = new Button { Content = Loc.S("No"), MinWidth = 72 };
+        yes.Click += (_, _) => dialog.Close(true);
+        no.Click += (_, _) => dialog.Close(false);
+        dialog.Content = new StackPanel
+        {
+            Margin = new Thickness(16), Spacing = 14,
+            Children =
+            {
+                new TextBlock { Text = question, TextWrapping = TextWrapping.Wrap },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { yes, no } },
+            },
+        };
+        return await dialog.ShowDialog<bool>(owner);
+    }
+
     /// <summary>True when the event came from a row of a list. A double-tap on a header, a scroll bar or empty space must not open the selected item.</summary>
     public static bool OnRow(Avalonia.Interactivity.RoutedEventArgs e) =>
         e.Source is Avalonia.Visual v && (v is DataGridRow || Avalonia.VisualTree.VisualExtensions.FindAncestorOfType<DataGridRow>(v) is not null

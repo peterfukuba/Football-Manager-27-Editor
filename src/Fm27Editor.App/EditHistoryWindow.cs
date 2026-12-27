@@ -48,7 +48,7 @@ public sealed class EditHistoryWindow : Window
         {
             int pending = journal.Groups.Sum(g => g.Entries.Count(e => !e.Undone));
             if (pending == 0) { Report(Loc.S("Nothing to undo")); return; }
-            if (!await ConfirmAsync(Loc.F("Undo all {0:N0} change(s) in the history?", pending))) return;
+            if (!await UiKit.ConfirmAsync(this, Loc.F("Undo all {0:N0} change(s) in the history?", pending))) return;
             int restored = 0, refused = 0;
             foreach (var group in journal.Groups.OrderByDescending(g => g.Time))
             {
@@ -230,29 +230,6 @@ public sealed class EditHistoryWindow : Window
         row.Children.Add(undo);
         row.Children.Add(new StackPanel { Children = { name, values } });
         return row;
-    }
-
-    async Task<bool> ConfirmAsync(string question)
-    {
-        var dialog = new Window
-        {
-            Title = Loc.S("Confirm"), Width = 360, SizeToContent = SizeToContent.Height, CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
-        };
-        var yes = new Button { Content = Loc.S("Yes"), MinWidth = 72, Classes = { "accent" } };
-        var no = new Button { Content = Loc.S("No"), MinWidth = 72 };
-        yes.Click += (_, _) => dialog.Close(true);
-        no.Click += (_, _) => dialog.Close(false);
-        dialog.Content = new StackPanel
-        {
-            Margin = new Thickness(16), Spacing = 14,
-            Children =
-            {
-                new TextBlock { Text = question, TextWrapping = TextWrapping.Wrap },
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { yes, no } },
-            },
-        };
-        return await dialog.ShowDialog<bool>(this);
     }
 
     void Report(string text)

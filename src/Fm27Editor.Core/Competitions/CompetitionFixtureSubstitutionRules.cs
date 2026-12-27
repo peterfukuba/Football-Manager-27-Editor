@@ -57,7 +57,8 @@ public sealed class CompetitionFixtureSubstitutionAccess(IProcessMemory memory, 
         return result.OrderBy(f => f.Date).ThenBy(f => f.Address).ToArray();
     }
 
-    public int Apply(CompetitionRecord competition, IReadOnlyList<ScheduledFixtureSubstitution> fixtures, byte value)
+    public int Apply(CompetitionRecord competition, IReadOnlyList<ScheduledFixtureSubstitution> fixtures, byte value,
+        bool includeCompetition = false, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(competition);
         ArgumentNullException.ThrowIfNull(fixtures);
@@ -66,28 +67,32 @@ public sealed class CompetitionFixtureSubstitutionAccess(IProcessMemory memory, 
         if (profile.Competition is not { Fixtures: { SubstitutionRules: { } subOff } layout })
             throw new NotSupportedException("Scheduled fixture substitution rules are unavailable on this build");
 
-        ulong expectedVtable = moduleBase + layout.FixtureVtable;
         int updated = 0;
-
-        foreach (var fixture in fixtures)
+        var today = GameClock.Read(memory, profile, moduleBase);
+        MemoryWriteBatch.Run(memory, staged =>
         {
-            if (fixture.CurrentRules == value) continue;
-
-            if (memory.ReadUInt64(fixture.Address) != expectedVtable ||
-                memory.ReadUInt64(fixture.Address + (ulong)layout.Name) != fixture.NameAddress)
-                throw new StaleObjectException("Scheduled fixture changed since it was read");
-
-            ulong target = fixture.Address + (ulong)subOff;
-            if (memory.Read(target, 1)[0] != fixture.CurrentRules)
-                throw new StaleObjectException("Scheduled fixture changed since it was read");
-
-            byte[] after = [value];
-            if (!memory.TryWrite(target, after) || memory.Read(target, 1)[0] != value)
-                throw new MemoryAccessException($"Could not write fixture substitution rules at 0x{target:X}");
-
-            updated++;
-        }
-
+            if (includeCompetition)
+                new CompetitionWriter(staged, profile, moduleBase).SetSubstitutionRules(competition, value);
+            foreach (var fixture in fixtures)
+            {
+                ct.ThrowIfCancellationRequested();
+                var date = staged.Read(fixture.Address + (ulong)layout.Date, 4);
+                ulong target = fixture.Address + (ulong)subOff;
+                if (staged.ReadUInt64(fixture.Address) != moduleBase + layout.FixtureVtable ||
+                    staged.ReadUInt64(fixture.Address + (ulong)layout.Name) != fixture.NameAddress ||
+                    staged.ReadUInt64(fixture.NameAddress) != moduleBase + layout.NameVtable ||
+                    staged.ReadUInt64(fixture.NameAddress + (ulong)layout.Competition) != competition.Address ||
+                    (BitConverter.ToUInt16(date) & 0x1FF) != fixture.Date.DayOfYear ||
+                    BitConverter.ToUInt16(date, 2) != fixture.Date.Year || fixture.Date < today ||
+                    staged.Read(target, 1)[0] != fixture.CurrentRules)
+                    throw new StaleObjectException("Scheduled fixture changed since it was read");
+                if (fixture.CurrentRules == value) continue;
+                if (!staged.TryWrite(target, [value]))
+                    throw new MemoryAccessException($"Could not stage fixture substitution rules at 0x{target:X}");
+                updated++;
+            }
+            ct.ThrowIfCancellationRequested();
+        });
         return updated;
     }
 }
