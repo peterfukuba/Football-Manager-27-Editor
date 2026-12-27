@@ -98,7 +98,8 @@ internal static class NewBuildDialog
                     var procMem = (IProcessMemory)mem;
                     return AutoBuildSupport.DiscoverAndSave(
                         procMem, game, offsetsDirectory,
-                        msg => Dispatcher.UIThread.Post(() => progress.Text = msg));
+                        msg => { cts.Token.ThrowIfCancellationRequested(); Dispatcher.UIThread.Post(() => progress.Text = msg); },
+                        ct: cts.Token);
                 }, cts.Token);
 
                 grid.ItemsSource = report.Discovery.Items
@@ -142,9 +143,10 @@ internal static class NewBuildDialog
         bool unlocked = false;
         using var cts = new CancellationTokenSource();
 
+        AutoBuildSupport.Verification? verification = null;
         var warning = new TextBlock
         {
-            Text = Loc.S("Runs read checks, write round-trips (restoring original values), and negative self-tests. Use a throwaway save before unlocking writes."),
+            Text = Loc.S("Use a throwaway save. The first step writes test data. Reload the original save without saving these changes, even after cancellation."),
             TextWrapping = TextWrapping.Wrap,
             Foreground = UiKit.Brush("#F59E0B"),
         };
@@ -160,7 +162,17 @@ internal static class NewBuildDialog
         grid.Columns.Add(ToolGrid.StarText<VerifyRow>("Check", r => r.Check, 1.0, 180, "Verification check"));
         grid.Columns.Add(ToolGrid.StarText<VerifyRow>("Detail", r => r.Detail, 1.8, 240, "Verification detail"));
 
-        var runBtn = new Button { Content = Loc.S("Verify & Unlock"), MinWidth = 130, Classes = { "accent" } };
+        var players = new TextBox { Width = 98 };
+        var staff = new TextBox { Width = 98 };
+        var humans = new TextBox { Width = 66 };
+        var counts = new WrapPanel();
+        foreach (var (label, input) in new[] { ("Players", players), ("Staff", staff), ("Human managers", humans) })
+        {
+            counts.Children.Add(new TextBlock { Text = Loc.S(label), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+            input.Margin = new Thickness(0, 0, 12, 0);
+            counts.Children.Add(input);
+        }
+        var runBtn = new Button { Content = Loc.S("Run checks"), MinWidth = 130, Classes = { "accent" } };
         var closeBtn = new Button { Content = Loc.S("Close"), MinWidth = 80 };
 
         var bottom = new StackPanel
@@ -172,13 +184,13 @@ internal static class NewBuildDialog
         };
 
         var root = new DockPanel { Margin = new Thickness(14), LastChildFill = true };
-        var top = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 10), Children = { warning, progress } };
+        var top = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 10), Children = { warning, counts, progress } };
         DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
         bottom.Margin = new Thickness(0, 10, 0, 0);
         root.Children.Add(top);
         root.Children.Add(bottom);
-        root.Children.Add(UiKit.Card("Verification Gate", grid));
+        root.Children.Add(UiKit.Card("Verification Gate", grid, fill: true));
 
         var window = new Window
         {
@@ -196,53 +208,82 @@ internal static class NewBuildDialog
         bool running = false;
         runBtn.Click += async (_, _) =>
         {
-            if (running) return;
+            if (running || unlocked || cts.IsCancellationRequested) return;
+            if (verification is null)
+            {
+                if (!int.TryParse(players.Text, out int np) || !int.TryParse(staff.Text, out int ns) ||
+                    !int.TryParse(humans.Text, out int nh) || np <= 0 || ns <= 0 || nh <= 0)
+                {
+                    progress.Text = Loc.S("Enter the player, staff and human manager counts from the game.");
+                    return;
+                }
+                if (!await UiKit.ConfirmAsync(window, Loc.S("Run write tests on this throwaway save?"))) return;
+                try { verification = new(session.Game, session.Profile, profilePath, new(np, ns, ExpectedHumans: nh)); }
+                catch (Exception ex) { progress.Text = UserMessage.For(ex); return; }
+            }
             running = true;
-            runBtn.IsEnabled = false;
+            counts.IsEnabled = runBtn.IsEnabled = false;
             closeBtn.Content = Loc.S("Cancel");
             progress.Text = Loc.S("Running verification checks…");
             try
             {
-                var result = await Task.Run(() =>
+                var check = verification;
+                var receipt = await Task.Run(() =>
                 {
                     cts.Token.ThrowIfCancellationRequested();
-                    using var rwMem = OperatingSystem.IsMacOS()
-                        ? (IDisposable)MacMemory.Open(session.Game.ProcessId, writable: true)
-                        : new WindowsProcessMemory(session.Game.ProcessId, writable: true);
-                    return AutoBuildSupport.VerifyAndMaybeUnlock(
-                        (IProcessMemory)rwMem, session.Game, session.Profile, profilePath, runWrites: true);
+                    bool write = !check.AwaitingReload;
+                    using var mem = OperatingSystem.IsMacOS()
+                        ? (IDisposable)MacMemory.Open(session.Game.ProcessId, writable: write)
+                        : new WindowsProcessMemory(session.Game.ProcessId, writable: write);
+                    return check.Run((IProcessMemory)mem, cts.Token);
                 }, cts.Token);
-
-                grid.ItemsSource = result.Receipt.Checks
-                    .Select(c => new VerifyRow(c.Passed ? "PASS" : "FAIL", c.Name, c.Detail))
-                    .ToArray();
-                progress.Text = result.Unlock.Summary;
-                unlocked = result.Unlock.Unlocked;
+                cts.Token.ThrowIfCancellationRequested();
+                grid.ItemsSource = receipt.Checks.Select(c => new VerifyRow(c.Passed ? "PASS" : "FAIL", c.Name, c.Detail)).ToArray();
+                if (!receipt.OverallPassed)
+                {
+                    progress.Text = Loc.S("Verification incomplete. The profile remains read-only.");
+                    if (!check.AwaitingReload)
+                    {
+                        verification = null;
+                        check.Dispose();
+                        counts.IsEnabled = true;
+                    }
+                }
+                else if (receipt.PendingCrashGate)
+                {
+                    progress.Text = Loc.S("In FM press Continue, then Load Game without saving. Return here to verify the reload.");
+                    runBtn.Content = Loc.S("Verify reload & unlock");
+                }
+                else
+                {
+                    var result = check.Finish(cts.Token);
+                    unlocked = result.Unlocked;
+                    progress.Text = Loc.S(result.Summary);
+                }
+            }
+            catch (OperationCanceledException) { progress.Text = Loc.S("Verification cancelled."); }
+            catch (Exception ex) { progress.Text = UserMessage.For(ex); }
+            finally
+            {
+                running = false;
+                runBtn.IsEnabled = !unlocked && !cts.IsCancellationRequested;
+                closeBtn.IsEnabled = true;
                 closeBtn.Content = Loc.S(unlocked ? "Done" : "Close");
+                if (cts.IsCancellationRequested) progress.Text = Loc.S("Verification cancelled.");
             }
-            catch (OperationCanceledException)
-            {
-                progress.Text = Loc.S("Verification cancelled.");
-                runBtn.IsEnabled = true;
-                closeBtn.Content = Loc.S("Close");
-            }
-            catch (Exception ex)
-            {
-                progress.Text = UserMessage.For(ex);
-                runBtn.IsEnabled = true;
-                closeBtn.Content = Loc.S("Close");
-            }
-            finally { running = false; }
         };
-
-        closeBtn.Click += (_, _) =>
+        closeBtn.Click += (_, _) => window.Close();
+        window.Closing += (_, e) =>
         {
+            if (!running) return;
+            e.Cancel = true;
             cts.Cancel();
-            window.Close();
+            closeBtn.IsEnabled = false;
+            progress.Text = Loc.S("Stopping after the current check…");
         };
-        window.Closed += (_, _) => cts.Cancel();
 
-        await window.ShowDialog(owner);
+        try { await window.ShowDialog(owner); }
+        finally { verification?.Dispose(); }
         return unlocked;
     }
 }

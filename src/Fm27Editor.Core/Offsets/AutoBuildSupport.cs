@@ -48,11 +48,12 @@ public static class AutoBuildSupport
         GameProcess game,
         string offsetsDirectory,
         Action<string>? log = null,
-        Func<string, string?>? resolveLayout = null)
+        Func<string, string?>? resolveLayout = null, CancellationToken ct = default)
     {
         var effectiveResolver = resolveLayout
             ?? (Directory.Exists(offsetsDirectory) ? ProfileJsonResolver.DirectoryLayoutResolver(offsetsDirectory) : null);
         var discovery = NewBuildDiscoverer.Discover(memory, game, null, effectiveResolver, log);
+        ct.ThrowIfCancellationRequested();
         string savedPath = SaveDiscoveredProfile(discovery, offsetsDirectory);
         int pass = discovery.Items.Count(i => i.Status == DiscoveryStatus.Pass);
         int warn = discovery.Items.Count(i => i.Status == DiscoveryStatus.Warn);
@@ -79,52 +80,102 @@ public static class AutoBuildSupport
         return null;
     }
 
-    public static AutoUnlockResult UnlockProfileIfVerified(string profilePath, VerificationReceipt receipt)
+    static readonly string[] RequiredChecks =
+    [
+        "groundTruth.players", "groundTruth.staff", "groundTruth.humans", "negativeSelfTest",
+        "writes.playerScalarAudit", "writes.heapGate", "crashGate.prepare", "crashGate.verify",
+        "release.groundTruthSupplied", "release.writesOrCrashVerify", "release.crashGateVerified",
+    ];
+
+    public static AutoUnlockResult UnlockProfileIfVerified(string profilePath, VerificationReceipt receipt,
+        CancellationToken ct = default, string? expectedJson = null)
     {
-        string receiptPath = Path.ChangeExtension(profilePath, ".verify.json");
-        if (!string.IsNullOrEmpty(receipt.ReceiptJson))
-            File.WriteAllText(receiptPath, receipt.ReceiptJson);
-
-        if (receipt.PendingCrashGate)
-            return new(false, receiptPath, "Verification still requires a crash gate pass; keeping read-only mode.");
-
-        var failed = receipt.Checks.Where(c => !c.Passed).ToList();
-        if (!receipt.OverallPassed || failed.Count > 0)
-        {
-            string reason = failed.Count > 0
-                ? string.Join("; ", failed.Select(f => $"{f.Name}: {f.Detail}"))
-                : "Overall verification did not pass";
-            return new(false, receiptPath, $"Kept read-only mode ({reason}).");
-        }
-
-        var node = (JsonNode.Parse(File.ReadAllText(profilePath), null, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip }) as JsonObject)
+        ct.ThrowIfCancellationRequested();
+        string raw = File.ReadAllText(profilePath);
+        var node = JsonNode.Parse(raw, null, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip }) as JsonObject
             ?? throw new FormatException("Profile JSON must be an object");
+        if ((expectedJson is not null && raw != expectedJson) || node["build"]?.GetValue<string>() != receipt.Build ||
+            node["readOnly"]?.GetValue<bool>() != true)
+            return new(false, null, "The profile changed. Reconnect before verifying.");
+        string receiptPath = Path.ChangeExtension(profilePath, ".verify.json");
+        var missing = RequiredChecks.Where(name => !receipt.Checks.Any(c => c.Passed && c.Name == name)).ToArray();
+        if (receipt.PendingCrashGate || !receipt.OverallPassed || receipt.Checks.Any(c => !c.Passed) || missing.Length > 0)
+            return new(false, null, "Verification incomplete. The profile remains read-only.");
+
+        ct.ThrowIfCancellationRequested();
+        File.WriteAllText(receiptPath, BuildVerifier.FormatReceiptJson(receipt));
         node.Remove("readOnly");
         string temp = profilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        File.WriteAllText(temp, node.ToJsonString(JsonOptions) + Environment.NewLine);
-        File.Move(temp, profilePath, overwrite: true);
+        try
+        {
+            File.WriteAllText(temp, node.ToJsonString(JsonOptions) + Environment.NewLine);
+            ct.ThrowIfCancellationRequested();
+            if (File.ReadAllText(profilePath) != raw)
+                return new(false, null, "The profile changed. Reconnect before verifying.");
+            File.Move(temp, profilePath, overwrite: true);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
         return new(true, receiptPath, "Verification passed and writes were unlocked for this build.");
     }
 
-    public static (VerificationReceipt Receipt, AutoUnlockResult Unlock) VerifyAndMaybeUnlock(
-        IProcessMemory memory,
-        GameProcess game,
-        OffsetProfile profile,
-        string profilePath,
-        bool runWrites,
-        Func<string, string?>? resolveLayout = null)
+    /// <summary>The dialog owns both steps. A reload must refer to the same process and the same read-only profile.</summary>
+    public sealed class Verification(GameProcess game, OffsetProfile profile, string path, GroundTruthCounts counts) : IDisposable
     {
-        string raw = File.ReadAllText(profilePath);
-        string dir = Path.GetDirectoryName(profilePath) ?? AppContext.BaseDirectory;
-        var resolver = resolveLayout ?? ProfileJsonResolver.DirectoryLayoutResolver(dir);
-        var options = new VerifyOptions(
-            RunWrites: runWrites,
-            RunNegativeSelfTest: true,
-            KeepMutationsClean: true,
-            ProfileRawJson: raw);
-        var receipt = BuildVerifier.Verify(memory, game, profile, options, resolver);
-        var unlock = UnlockProfileIfVerified(profilePath, receipt);
-        return (receipt, unlock);
+        readonly string raw = File.ReadAllText(path);
+        readonly string state = Path.Combine(Path.GetTempPath(), $"fm27-crash-{Guid.NewGuid():N}.json");
+        readonly Func<string, string?> resolve = ProfileJsonResolver.DirectoryLayoutResolver(Path.GetDirectoryName(path) ?? AppContext.BaseDirectory);
+        VerificationReceipt? prepared;
+        VerificationReceipt? completed;
+        public bool AwaitingReload => prepared is not null;
+
+        void CheckProfile()
+        {
+            if (!profile.ReadOnly || File.ReadAllText(path) != raw || OffsetProfile.Load(raw, resolve).ToJson() != profile.ToJson())
+                throw new InvalidOperationException("The profile changed. Reconnect before verifying.");
+        }
+
+        public VerificationReceipt Run(IProcessMemory memory, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            CheckProfile();
+            if (completed is { OverallPassed: true }) throw new InvalidOperationException("Verification already completed");
+            if (counts.ExpectedPlayers is not > 0 || counts.ExpectedStaff is not > 0 || counts.ExpectedHumans is not > 0)
+                throw new ArgumentException("Enter the player, staff and human manager counts from the game.");
+            completed = null;
+            if (prepared is null)
+            {
+                var options = new VerifyOptions(GroundTruth: counts, RunWrites: true, RunNegativeSelfTest: true,
+                    CrashGateWritePath: state, ProfileRawJson: raw);
+                var first = BuildVerifier.Verify(memory, game, profile, options, resolve, ct);
+                ct.ThrowIfCancellationRequested();
+                if (first.OverallPassed && first.PendingCrashGate) prepared = first;
+                return first;
+            }
+
+            // The second pass is strictly read-only, even after loading a fresh save.
+            var final = BuildVerifier.Verify(memory, game, profile, new VerifyOptions(GroundTruth: counts,
+                ReleaseGate: true, CrashGateVerifyPath: state, ProfileRawJson: raw), resolve, ct);
+            ct.ThrowIfCancellationRequested();
+            var result = final with
+            {
+                Checks = [.. prepared.Checks.Where(c => c.Name.StartsWith("writes.", StringComparison.Ordinal)
+                    || c.Name is "negativeSelfTest" or "crashGate.prepare"), .. final.Checks],
+                HeapGate = prepared.HeapGate,
+            };
+            completed = result with { ReceiptJson = BuildVerifier.FormatReceiptJson(result) };
+            return completed;
+        }
+
+        // Called on the dialog thread after the worker returns, so Cancel and committing the profile are ordered.
+        public AutoUnlockResult Finish(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            CheckProfile();
+            if (completed is null) return new(false, null, "Verification incomplete. The profile remains read-only.");
+            return UnlockProfileIfVerified(path, completed, ct, raw);
+        }
+
+        public void Dispose() { if (File.Exists(state)) File.Delete(state); }
     }
 
     static string Sanitize(string name)

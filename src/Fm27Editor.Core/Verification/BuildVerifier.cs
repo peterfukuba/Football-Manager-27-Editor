@@ -125,8 +125,10 @@ public static class BuildVerifier
         GameProcess game,
         OffsetProfile profile,
         VerifyOptions? options = null,
-        Func<string, string?>? resolveLayout = null)
+        Func<string, string?>? resolveLayout = null,
+        CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         options ??= new VerifyOptions();
         var checks = new List<GateCheckResult>();
         var rawJson = options.ProfileRawJson ?? profile.ToJson();
@@ -136,10 +138,13 @@ public static class BuildVerifier
         RunRttiAudit(memory, game, profile, resolvedNode, resolveLayout, checks);
 
         // Layer 2: 100% subtype completeness scan + optional/release ground truth.
+        ct.ThrowIfCancellationRequested();
         RunCompletenessAndGroundTruth(memory, game, profile, options, checks);
 
         // Layer 3: Per-field semantics + known-entity fixtures.
+        ct.ThrowIfCancellationRequested();
         RunSemanticChecks(memory, game, profile, checks);
+        ct.ThrowIfCancellationRequested();
         RunKnownEntityFixtures(memory, game, profile, checks);
 
         // Layer 4/5/6: Negative self-tests, Write round-trips + HeapGate, Crash Gate.
@@ -147,19 +152,24 @@ public static class BuildVerifier
         bool pendingCrashGate = false;
 
         if (options.RunNegativeSelfTest)
-            RunNegativeSelfTests(memory, game, rawJson, resolveLayout, checks);
+            RunNegativeSelfTests(memory, game, rawJson, resolveLayout, checks, ct);
 
+        ct.ThrowIfCancellationRequested();
         if (!string.IsNullOrEmpty(options.CrashGateVerifyPath))
             VerifyCrashGate(memory, game, profile, options.CrashGateVerifyPath, checks);
 
-        if (options.RunWrites && string.IsNullOrEmpty(options.CrashGateWritePath))
-            heapResult = RunWriteRoundTrips(memory, game, profile, checks);
+        // Never probe writes after a failed read, negative self-test or reload check.
+        ct.ThrowIfCancellationRequested();
+        if (options.RunWrites && checks.All(c => c.Passed))
+            heapResult = RunWriteRoundTrips(memory, game, profile, checks, ct);
 
-        if (!string.IsNullOrEmpty(options.CrashGateWritePath))
+        ct.ThrowIfCancellationRequested();
+        if (!string.IsNullOrEmpty(options.CrashGateWritePath) && checks.All(c => c.Passed))
         {
-            heapResult = PrepareCrashGate(memory, game, profile, options.CrashGateWritePath, checks, out pendingCrashGate);
+            heapResult = PrepareCrashGate(memory, game, profile, options.CrashGateWritePath, checks, out pendingCrashGate, ct);
         }
 
+        ct.ThrowIfCancellationRequested();
         if (options.ReleaseGate)
         {
             bool hasGt = options.GroundTruth is { } gt &&
@@ -754,7 +764,7 @@ public static class BuildVerifier
         }
     }
 
-    static HeapGateResult RunWriteRoundTrips(IProcessMemory memory, GameProcess game, OffsetProfile profile, List<GateCheckResult> checks)
+    static HeapGateResult RunWriteRoundTrips(IProcessMemory memory, GameProcess game, OffsetProfile profile, List<GateCheckResult> checks, CancellationToken ct)
     {
         using var heapGate = new HeapGate(memory);
         using var session = new GameSession(memory, game, profile, ownMemory: false);
@@ -772,6 +782,7 @@ public static class BuildVerifier
             byte rawBefore = player.Raw(PlayerAttribute.Passing);
             byte rawAlt = rawBefore >= 95 ? (byte)(rawBefore - 5) : (byte)(rawBefore + 5);
             var pWindow = new AuditWindow("player", player.Address, playerSize);
+            ct.ThrowIfCancellationRequested();
             var scalarAudit = WriteAudit.VerifyRoundTrip(memory, [pWindow],
                 () => { session.Writer.SetAttributeRaw(session.Players.Reload(player.Address)!, PlayerAttribute.Passing, rawAlt); },
                 () => { session.Writer.SetAttributeRaw(session.Players.Reload(player.Address)!, PlayerAttribute.Passing, rawBefore); });
@@ -784,6 +795,7 @@ public static class BuildVerifier
             {
                 long mAlt = mb == 14 ? 13 : 14;
                 var clubWindow = new AuditWindow("club", club.Address, 0x200);
+                ct.ThrowIfCancellationRequested();
                 var clubAudit = WriteAudit.VerifyRoundTrip(memory, [clubWindow],
                     () => session.ClubFields.Set(club.Address, ClubField.Morale, mb, mAlt),
                     () => session.ClubFields.Set(club.Address, ClubField.Morale, mAlt, mb));
@@ -797,6 +809,7 @@ public static class BuildVerifier
             {
                 long eAlt = eb == 18 ? 17 : 18;
                 var natWindow = new AuditWindow("nation", england.Address, 0x200);
+                ct.ThrowIfCancellationRequested();
                 var natAudit = WriteAudit.VerifyRoundTrip(memory, [natWindow],
                     () => session.NationFields.Set(england.Address, NationField.EconomicFactor, eb, eAlt),
                     () => session.NationFields.Set(england.Address, NationField.EconomicFactor, eAlt, eb));
@@ -809,6 +822,7 @@ public static class BuildVerifier
             var stadium = stadiums.FirstOrDefault(s => s.Id == 680) ?? stadiums.FirstOrDefault(s => !string.IsNullOrEmpty(s.DisplayName));
             if (stadium is not null && session.StadiumWriter.ReadFields(stadium.Address).TryGetValue(StadiumField.Capacity, out long capBefore))
             {
+                ct.ThrowIfCancellationRequested();
                 var stAudit = WriteAudit.VerifyRoundTrip(memory, [new AuditWindow("stadium", stadium.Address, 0xC0)],
                     () => session.StadiumWriter.SetField(stadium.Address, StadiumField.Capacity, capBefore, capBefore + 1),
                     () => session.StadiumWriter.SetField(stadium.Address, StadiumField.Capacity, capBefore + 1, capBefore));
@@ -833,6 +847,7 @@ public static class BuildVerifier
                 if (afterStart < playerSize)
                     windows.Add(new("playerAfterLangVec", ownerBase + (ulong)afterStart, playerSize - afterStart));
 
+                ct.ThrowIfCancellationRequested();
                 var langAudit = WriteAudit.VerifyRoundTrip(memory, windows,
                     () => session.AddLanguage(player, session.ReadLanguages(player), unused, 9),
                     () =>
@@ -854,6 +869,7 @@ public static class BuildVerifier
                 var windows = new List<AuditWindow>();
                 if (ptrOff > 0)
                     windows.Add(new("playerBeforeRelPtr", ownerBase, Math.Min(ptrOff, 0x100)));
+                ct.ThrowIfCancellationRequested();
                 var permAudit = WriteAudit.VerifyRoundTrip(memory, windows,
                     () => session.AddWorkPermit(player, england.Address, 2032),
                     () =>
@@ -884,7 +900,7 @@ public static class BuildVerifier
         OffsetProfile profile,
         string statePath,
         List<GateCheckResult> checks,
-        out bool pendingCrashGate)
+        out bool pendingCrashGate, CancellationToken ct)
     {
         pendingCrashGate = false;
         using var heapGate = new HeapGate(memory);
@@ -915,12 +931,14 @@ public static class BuildVerifier
                 var current = session.ReadLanguages(player);
                 var pick = cat.FirstOrDefault(l => current.All(c => c.LanguageId != l.Id));
                 if (pick is null) break;
+                ct.ThrowIfCancellationRequested();
                 session.AddLanguage(player, current, pick, 5);
                 added++;
             }
             var nations = session.Nations.LoadAll();
             if (profile.Bans is not null && nations.Count > 0)
             {
+                ct.ThrowIfCancellationRequested();
                 session.AddWorkPermit(player, nations[0].Address, 2033);
                 added++;
             }
@@ -967,6 +985,11 @@ public static class BuildVerifier
         try
         {
             var state = CrashGateState.Load(statePath);
+            if (state.Build != profile.Build || state.ModuleBase != game.ModuleBase)
+            {
+                checks.Add(new("crashGate.verify", false, "Crash gate state belongs to a different build or module"));
+                return;
+            }
             if (game.ProcessId != state.Pid)
             {
                 checks.Add(new("crashGate.verify", false, $"PID changed ({state.Pid} -> {game.ProcessId}): process restarted or crashed!"));
@@ -994,7 +1017,7 @@ public static class BuildVerifier
         GameProcess game,
         string rawJson,
         Func<string, string?>? resolveLayout,
-        List<GateCheckResult> checks)
+        List<GateCheckResult> checks, CancellationToken ct)
     {
         var baseNode = OffsetProfile.ResolveJson(rawJson, resolveLayout);
         var mutations = new (string Name, Action<JsonObject> Mutate)[]
@@ -1051,6 +1074,7 @@ public static class BuildVerifier
         var unexpectedPasses = new List<string>();
         foreach (var (name, mutate) in mutations)
         {
+            ct.ThrowIfCancellationRequested();
             var mutatedNode = (JsonObject)baseNode.DeepClone();
             mutate(mutatedNode);
             string mutatedJson = mutatedNode.ToJsonString();
@@ -1058,7 +1082,7 @@ public static class BuildVerifier
             try
             {
                 var mutatedProfile = OffsetProfile.Load(mutatedJson, resolveLayout);
-                var sub = Verify(memory, game, mutatedProfile, new VerifyOptions(ProfileRawJson: mutatedJson), resolveLayout);
+                var sub = Verify(memory, game, mutatedProfile, new VerifyOptions(ProfileRawJson: mutatedJson), resolveLayout, ct);
                 passed = sub.OverallPassed;
             }
             catch
@@ -1108,7 +1132,7 @@ public static class BuildVerifier
         return address != 0 && memory.TryRead(address, buf) ? BitConverter.ToUInt64(buf) : 0;
     }
 
-    static string FormatReceiptJson(VerificationReceipt r)
+    internal static string FormatReceiptJson(VerificationReceipt r)
     {
         using var ms = new MemoryStream();
         using var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true });

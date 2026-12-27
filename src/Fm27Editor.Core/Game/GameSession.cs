@@ -905,7 +905,9 @@ public sealed class GameSession : IDisposable
         var byBuild = new Dictionary<string, OffsetProfile>();
         foreach (var p in BuiltInProfiles()) byBuild[p.Build + "|" + p.Variant] = p;
         if (Directory.Exists(directory))
-            foreach (var p in Directory.EnumerateFiles(directory, "*.json").Select(OffsetProfile.LoadFile)) byBuild[p.Build + "|" + p.Variant] = p;
+            foreach (var p in Directory.EnumerateFiles(directory, "*.json")
+                .Where(path => !path.EndsWith(".verify.json", StringComparison.OrdinalIgnoreCase))
+                .Select(OffsetProfile.LoadFile)) byBuild[p.Build + "|" + p.Variant] = p;
         return byBuild.Values.ToList();
     }
 
@@ -922,7 +924,7 @@ public sealed class GameSession : IDisposable
             .ToList();
     }
 
-    public void Dispose() => (_disposable ?? (_memory as IDisposable))?.Dispose();
+    public void Dispose() => _disposable?.Dispose();
 }
 
 public sealed class GameNotRunningException(string message) : Exception(message);

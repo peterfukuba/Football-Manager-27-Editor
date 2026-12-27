@@ -8,6 +8,14 @@ public sealed class AutoBuildSupportTests : IDisposable
 {
     readonly string tempDir = Path.Combine(Path.GetTempPath(), "fm27-autobuild-test-" + Guid.NewGuid().ToString("N"));
 
+    [Fact]
+    public void Reconnecting_ignores_verification_receipts()
+    {
+        Directory.CreateDirectory(tempDir);
+        File.WriteAllText(Path.Combine(tempDir, "patch.verify.json"), """{"verdict":"FAIL"}""");
+        Assert.NotEmpty(GameSession.LoadProfiles(tempDir));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(tempDir))
@@ -90,7 +98,30 @@ public sealed class AutoBuildSupportTests : IDisposable
 
         var passed = new VerificationReceipt(true, false, "27.9.9+2520000 Game Pass", DateTimeOffset.UtcNow,
             [new GateCheckResult("rtti", true, "ok"), new GateCheckResult("writes", true, "ok")], ReceiptJson: "{\"verdict\":\"PASS\"}");
-        var r3 = AutoBuildSupport.UnlockProfileIfVerified(profilePath, passed);
+        Assert.False(AutoBuildSupport.UnlockProfileIfVerified(profilePath, passed).Unlocked);
+        string build = OffsetProfile.LoadFile(profilePath).Build;
+        Assert.False(AutoBuildSupport.UnlockProfileIfVerified(profilePath, passed with { Build = build }).Unlocked);
+        var verified = passed with
+        {
+            Build = build,
+            Checks = [
+                new("groundTruth.players", true, ""), new("groundTruth.staff", true, ""), new("groundTruth.humans", true, ""),
+                new("release.groundTruthSupplied", true, ""), new("release.writesOrCrashVerify", true, ""),
+                new("release.crashGateVerified", true, ""), new("crashGate.verify", true, ""), new("crashGate.prepare", true, ""),
+                new("writes.playerScalarAudit", true, ""), new("writes.heapGate", true, ""), new("negativeSelfTest", true, ""),
+            ],
+        };
+        Assert.False(AutoBuildSupport.UnlockProfileIfVerified(profilePath, verified with { Build = "another build" }).Unlocked);
+        foreach (var required in verified.Checks)
+        {
+            var incomplete = verified with { Checks = verified.Checks.Where(x => x != required).ToArray() };
+            Assert.False(AutoBuildSupport.UnlockProfileIfVerified(profilePath, incomplete).Unlocked);
+            Assert.True(OffsetProfile.LoadFile(profilePath).ReadOnly);
+        }
+        Assert.Throws<OperationCanceledException>(() =>
+            AutoBuildSupport.UnlockProfileIfVerified(profilePath, verified, new CancellationToken(true)));
+        Assert.True(OffsetProfile.LoadFile(profilePath).ReadOnly);
+        var r3 = AutoBuildSupport.UnlockProfileIfVerified(profilePath, verified);
         Assert.True(r3.Unlocked);
         Assert.False(OffsetProfile.LoadFile(profilePath).ReadOnly);
         Assert.True(File.Exists(Path.ChangeExtension(profilePath, ".verify.json")));

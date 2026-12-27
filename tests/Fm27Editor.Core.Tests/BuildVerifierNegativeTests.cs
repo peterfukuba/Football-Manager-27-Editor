@@ -13,8 +13,11 @@ namespace Fm27Editor.Core.Tests;
 
 public class BuildVerifierNegativeTests
 {
-    sealed class AuditedFakeMemory : IProcessMemory, IWriteGate, IMemoryWriteObserver, IMemoryAllocationObserver, IGameHeapAllocator, IGameHeapVerifier, IMemoryRegions
+    sealed class AuditedFakeMemory : IDisposable, IProcessMemory, IWriteGate, IMemoryWriteObserver, IMemoryAllocationObserver, IGameHeapAllocator, IGameHeapVerifier, IMemoryRegions
     {
+        public bool Disposed { get; private set; }
+        public void Dispose() => Disposed = true;
+
         readonly FakeMemory _inner = new();
         ulong _nextHeapAlloc = 0x2_0000_0000UL;
         public Action? BeforeWrite { get => _inner.BeforeWrite; set => _inner.BeforeWrite = value; }
@@ -129,6 +132,73 @@ public class BuildVerifierNegativeTests
             var res = gate.Evaluate();
             Assert.True(res.Passed);
         }
+    }
+
+    [Fact]
+    public void Local_profile_requires_a_real_reload_and_cannot_unlock_on_a_cancelled_completion()
+    {
+        var (mem, game, json) = CreateSyntheticWorld();
+        var node = JsonNode.Parse(json)!.AsObject();
+        node["readOnly"] = true;
+        var profile = OffsetProfile.Load(node.ToJsonString());
+        string dir = Directory.CreateTempSubdirectory("fm27-verification-").FullName;
+        string path = Path.Combine(dir, "profile.json");
+        File.WriteAllText(path, node.ToJsonString());
+        try
+        {
+            using var gate = new AutoBuildSupport.Verification(game, profile, path, new(120, 40, ExpectedHumans: 2));
+            Assert.True(gate.Run(mem, default).PendingCrashGate);
+            Assert.False(gate.Finish(default).Unlocked);
+            Assert.False(gate.Run(mem, default).OverallPassed);
+            Assert.True(OffsetProfile.LoadFile(path).ReadOnly);
+            ulong ui = mem.ReadUInt64(game.ModuleBase + profile.GameUiRva!.Value);
+            mem.TryWrite(ui + (ulong)profile.GameUiLoadsOffset!.Value, BitConverter.GetBytes(2UL));
+            var final = gate.Run(mem, default);
+            Assert.True(final.OverallPassed, final.ReceiptJson);
+            Assert.Throws<OperationCanceledException>(() => gate.Finish(new CancellationToken(true)));
+            Assert.True(OffsetProfile.LoadFile(path).ReadOnly);
+            Assert.True(gate.Finish(default).Unlocked);
+            Assert.False(OffsetProfile.LoadFile(path).ReadOnly);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void Cancellation_during_the_first_round_trip_restores_the_value_and_stops_later_writes()
+    {
+        var (mem, game, json) = CreateSyntheticWorld();
+        using var cancel = new CancellationTokenSource();
+        var writes = new List<(ulong Address, byte[] Before, byte[] After)>();
+        mem.OnWrite = (addr, before, after) =>
+        {
+            writes.Add((addr, before, after));
+            cancel.Cancel();
+        };
+        Assert.Throws<OperationCanceledException>(() => BuildVerifier.Verify(mem, game, OffsetProfile.Load(json),
+            new VerifyOptions(RunWrites: true, ProfileRawJson: json), ct: cancel.Token));
+        Assert.Equal(2, writes.Count);
+        Assert.Equal(writes[0].Address, writes[1].Address);
+        Assert.Equal(writes[0].Before, writes[1].After);
+    }
+
+    [Fact]
+    public void Failed_independent_counts_stop_verification_before_the_first_write()
+    {
+        var (mem, game, json) = CreateSyntheticWorld();
+        var receipt = BuildVerifier.Verify(mem, game, OffsetProfile.Load(json),
+            new VerifyOptions(GroundTruth: new(ExpectedPlayers: 9999), RunWrites: true, ProfileRawJson: json));
+        Assert.False(receipt.OverallPassed);
+        Assert.DoesNotContain(receipt.Checks, check => check.Name.StartsWith("writes."));
+    }
+
+    [Fact]
+    public void A_write_audit_does_not_dispose_the_callers_memory_before_crash_verification()
+    {
+        var (mem, game, json) = CreateSyntheticWorld();
+        var receipt = BuildVerifier.Verify(mem, game, OffsetProfile.Load(json),
+            new VerifyOptions(RunWrites: true, ProfileRawJson: json));
+        Assert.True(receipt.OverallPassed, receipt.ReceiptJson);
+        Assert.False(mem.Disposed);
     }
 
     [Fact]

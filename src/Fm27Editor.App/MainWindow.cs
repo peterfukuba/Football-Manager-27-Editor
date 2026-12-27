@@ -962,8 +962,20 @@ public sealed partial class MainWindow : Window
         }
         if (backend.State.Status == ConnectionStatus.Connected && !backend.Session.CanWrite && localVerifyProfilePath is { } path)
         {
-            if (await NewBuildDialog.ShowVerifyAndUnlockAsync(this, backend.Session, path))
+            // The macOS helper has one connection. Pause the save watcher and release that
+            // connection before verification opens its own handles, then rebuild the session.
+            var session = backend.Session;
+            busy = true;
+            try
+            {
+                if (OperatingSystem.IsMacOS()) session.Dispose();
+                await NewBuildDialog.ShowVerifyAndUnlockAsync(this, session, path);
+            }
+            finally
+            {
+                busy = false;
                 await ConnectAsync();
+            }
         }
     }
 

@@ -430,6 +430,18 @@ public static partial class Loc
         m["Discovery cancelled."] = "Đã hủy quét bản mới.";
         m["Runs read checks, write round-trips (restoring original values), and negative self-tests. Use a throwaway save before unlocking writes."] =
             "Chạy kiểm tra đọc, thử ghi khứ hồi (tự hoàn trả giá trị cũ), và kiểm tra tự loại lỗi. Hãy dùng file save nháp trước khi mở khóa ghi.";
+        m["Use a throwaway save. The first step writes test data. Reload the original save without saving these changes, even after cancellation."] =
+            "Dùng bản lưu thử. Bước đầu sẽ ghi dữ liệu thử nghiệm. Hãy tải lại bản gốc mà không lưu thay đổi, kể cả khi hủy.";
+        m["Human managers"] = "HLV do người chơi điều khiển";
+        m["Run checks"] = "Chạy kiểm tra";
+        m["Enter the player, staff and human manager counts from the game."] = "Nhập số cầu thủ, nhân sự và HLV do người chơi điều khiển theo số liệu trong game.";
+        m["Run write tests on this throwaway save?"] = "Thử ghi trên bản lưu thử này?";
+        m["Verification incomplete. The profile remains read-only."] = "Chưa đạt kiểm định. Hồ sơ vẫn ở chế độ chỉ đọc.";
+        m["In FM press Continue, then Load Game without saving. Return here to verify the reload."] = "Trong FM, bấm Continue rồi Load Game mà không lưu. Quay lại đây để xác nhận đã tải lại.";
+        m["Verify reload & unlock"] = "Kiểm tra tải lại và mở khóa";
+        m["Stopping after the current check…"] = "Đang dừng sau bước kiểm tra hiện tại…";
+        m["The profile changed. Reconnect before verifying."] = "Hồ sơ đã thay đổi. Hãy kết nối lại trước khi kiểm tra.";
+        m["Verification passed and writes were unlocked for this build."] = "Đã kiểm định và mở quyền ghi cho phiên bản này.";
         m["Apply {0} to {1} and change {2:N0} of {3:N0} upcoming matches?"] = "Áp dụng {0} cho {1} và thay đổi {2:N0} trong {3:N0} trận sắp tới?";
         m["Keep {1} unchanged and apply {0} to {2:N0} of {3:N0} upcoming matches?"] = "Giữ nguyên {1} và áp dụng {0} cho {2:N0} trong {3:N0} trận sắp tới?";
         m["Verification Gate"] = "Cổng kiểm định";
