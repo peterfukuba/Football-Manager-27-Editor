@@ -4,6 +4,7 @@ public static partial class Loc
 {
     static partial void RegisterTeamStatus(Dictionary<string, string> m)
     {
+        m["{0:N0} unrecognized promise(s) · {1}"] = "{0:N0} lời hứa chưa xác định · {1}";
         m["Team Status"] = "Tình trạng đội";
         m["Whole Team"] = "Cả đội";
         m["Issue"] = "Vấn đề";

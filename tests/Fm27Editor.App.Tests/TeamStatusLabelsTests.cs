@@ -23,6 +23,17 @@ public sealed class TeamStatusLabelsTests : IDisposable
     static TeamIssue Injury(int? min, int? max) => new(Player(), TeamIssueKind.Injury, null, min, max, 7, "badly fractured ribs");
 
     [Fact]
+    public void Unknown_promises_never_show_an_all_clear_message()
+    {
+        var p = new PromiseRecord(1, 7, 0, 0, 0, 0, Today, Today.AddDays(2), -1, -1, "");
+        var report = new TeamStatusReport(Today, [new(Player()) { Promises = [p] }], []);
+        var note = MainWindow.TeamStatusNote(report, 0);
+        Assert.Contains("Micky van de Ven", note);
+        Assert.DoesNotContain(Loc.S("Nothing needs attention"), note);
+        Assert.Contains("1", note);
+    }
+
+    [Fact]
     public void Details_say_how_long_and_where()
     {
         Assert.Equal("Badly fractured ribs, 22 to 47 days left", Detail(Injury(22, 47)));

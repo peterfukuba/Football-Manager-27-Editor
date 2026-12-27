@@ -189,11 +189,16 @@ public sealed partial class MainWindow
 
     static TextBlock MutedText(string text) => new() { Text = text, Foreground = UiKit.TextMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 2) };
 
-    static string TeamStatusNote(TeamStatusReport report, int rows)
+    internal static string TeamStatusNote(TeamStatusReport report, int rows)
     {
         var lines = new List<string>();
-        if (rows == 0 && report.Unread.Count == 0) lines.Add(Loc.S("Nothing needs attention"));
-        if (report.UnnamedPromises > 0) lines.Add(Loc.F("Not listed: {0} promise(s) of an unnamed type", report.UnnamedPromises));
+        if (rows == 0 && report.Unread.Count == 0 && report.UnnamedPromises == 0) lines.Add(Loc.S("Nothing needs attention"));
+        if (report.UnnamedPromises > 0)
+        {
+            var affected = report.Players.Where(p => p.Promises.Any(x => x.Type is null && x.Deadline >= report.Today));
+            lines.Add(Loc.F("{0:N0} unrecognized promise(s) · {1}", report.UnnamedPromises,
+                string.Join(", ", affected.Select(p => p.Player.DisplayName))));
+        }
         foreach (var group in report.Unread.GroupBy(u => UserMessage.For(u.Error)))
             lines.Add(Loc.F("Not read: {0} ({1})", string.Join(", ", group.Select(u => u.Player.DisplayName)), group.Key));
         return string.Join("\n", lines);
