@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Fm27Editor.Core.Game;
 using Fm27Editor.Core.Memory;
 using Fm27Editor.Core.Offsets;
 using Fm27Editor.Core.Players;
@@ -408,8 +409,26 @@ public class InMatchAbilityTests
         return (new InMatchAbility(memory, profile, TestWorld.ModuleBase), players, copies, permanent);
     }
 
-    sealed class MatchMemory : IProcessMemory, IMemoryRegions
+    [Theory]
+    [InlineData("27.2.1+2536568-steam", false)]
+    [InlineData("27.2.1+2536568-gamepass", false)]
+    [InlineData("27.1.0+2505117-steam", true)]
+    [InlineData("27.2.0+2531741-gamepass", true)]
+    public void Live_session_keeps_unverified_match_profiles_out_of_the_editor(string file, bool available)
     {
+        var profile = OffsetProfile.LoadFile(Path.Combine(AppContext.BaseDirectory, "offsets", file + ".json"));
+        foreach (var p in new[] { profile, OffsetProfile.Load(profile.ToJson()) })
+        {
+            using var session = new GameSession(new MatchMemory(), new GameProcess(1, 0x10000000, 0x10000, p.Build, null), p);
+            Assert.True(session.CanWrite);
+            Assert.Equal(available, session.InMatch is not null);
+        }
+    }
+
+    sealed class MatchMemory : IProcessMemory, IMemoryRegions, IRemoteAllocator
+    {
+        public bool CanWrite => true;
+        public ulong Allocate(int bytes) => throw new NotSupportedException();
         readonly FakeMemory memory = new();
         readonly List<MemoryRegion> regions = [];
         public byte[] Map(ulong address, int size, bool find = false)

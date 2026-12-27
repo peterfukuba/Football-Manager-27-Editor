@@ -76,6 +76,7 @@
   },
   "gameUiVtable": "0x4C96F48",
   "inMatch": {
+    "enabled": false,
     "dataVtable": "0x5000F88",
     "playerVtable": "0x5000D68"
   },

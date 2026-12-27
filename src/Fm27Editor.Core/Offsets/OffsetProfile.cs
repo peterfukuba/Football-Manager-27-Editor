@@ -226,7 +226,8 @@ public sealed class OffsetProfile
                 (uint)Hex(im, "playerStaffPersonVtable"), Hex(im, "data"), Hex(im, "sourcePerson"), Hex(im, "personUid"),
                 Hex(im, "fixture"), Hex(im, "side"), Hex(im, "positionBase"), Hex(im, "attributeBase"),
                 Hex(im, "initialCondition"), Hex(im, "condition"), im.TryGetProperty("morale", out _) ? Hex(im, "morale") : null,
-                im.TryGetProperty("liveCondition", out _) ? Hex(im, "liveCondition") : null) : null,
+                im.TryGetProperty("liveCondition", out _) ? Hex(im, "liveCondition") : null,
+                !im.TryGetProperty("enabled", out var matchEnabled) || matchEnabled.GetBoolean()) : null,
             PlayerListRootRva = (uint)Hex(list, "rootRva"),
             PlayerListBeginOffset = Hex(list, "beginOffset"),
             PlayerListEndOffset = Hex(list, "endOffset"),
@@ -643,6 +644,7 @@ public sealed class OffsetProfile
             if (InMatch is { } match)
             {
                 w.WriteStartObject("inMatch");
+                if (!match.Enabled) w.WriteBoolean("enabled", false);
                 H("playerVtable", match.PlayerVtable); H("dataVtable", match.DataVtable);
                 H("personVtable", match.PersonVtable); H("playerStaffPersonVtable", match.PlayerStaffPersonVtable);
                 H("data", match.Data); H("sourcePerson", match.SourcePerson); H("personUid", match.PersonUid);
